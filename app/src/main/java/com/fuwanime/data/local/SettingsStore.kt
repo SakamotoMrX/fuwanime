@@ -21,11 +21,14 @@ import kotlinx.coroutines.flow.map
 
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
 
+/** Whether the app is browsing Anime/Donghua or Reading (manga/manhwa/manhua/light novel). */
+enum class ContentMode { ANIME, READING }
+
 /** How the video fills its area: whole picture (letterboxed) or cropped to fill. */
 enum class VideoResize { FIT, ZOOM }
 
 data class AppSettings(
-    val themeMode: ThemeMode = ThemeMode.DARK,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val dynamicColor: Boolean = false,
     val amoledBlack: Boolean = false,
     /** Preferred stream height (e.g. 720); the closest available source is picked. */
@@ -59,6 +62,8 @@ data class AppSettings(
     /** Keep the sound playing when the screen is off or the app is left without PiP. */
     val backgroundAudio: Boolean = false,
     val videoResize: VideoResize = VideoResize.FIT,
+    /** Hide explicit (18+) anime and manga from listings until the age facet asks for them. */
+    val hideMature: Boolean = true,
 )
 
 private val Context.dataStore by preferencesDataStore(name = "settings")
@@ -92,6 +97,9 @@ internal object Keys {
     val backgroundAudio = booleanPreferencesKey("background_audio")
     val videoResize = stringPreferencesKey("video_resize")
     val mangaTranslate = booleanPreferencesKey("manga_translate")
+    val hideMature = booleanPreferencesKey("hide_mature")
+    val contentMode = stringPreferencesKey("content_mode")
+    val searchKind = stringPreferencesKey("search_kind")
     val mangaAutoScroll = booleanPreferencesKey("manga_auto_scroll")
     val mangaKeepScreenOn = booleanPreferencesKey("manga_keep_screen_on")
     val mangaMature = booleanPreferencesKey("manga_mature")
@@ -239,6 +247,20 @@ class SettingsStore(private val context: Context) {
     val mangaMature: Flow<Boolean> get() = matureContent
     suspend fun setMangaMature(enabled: Boolean) = setMatureContent(enabled)
 
+    /** Default-on 18+ filter for the browse/search lists; the age facet can still reveal adult titles. */
+    val hideMature: Flow<Boolean> = context.dataStore.data.map { it[Keys.hideMature] ?: true }
+    suspend fun setHideMature(enabled: Boolean) = context.dataStore.edit { it[Keys.hideMature] = enabled }
+
+    /** Local browse mode; not persisted in the backup file. */
+    val contentMode: Flow<ContentMode> = context.dataStore.data.map {
+        runCatching { ContentMode.valueOf(it[Keys.contentMode].orEmpty()) }.getOrDefault(ContentMode.ANIME)
+    }
+    suspend fun setContentMode(mode: ContentMode) = context.dataStore.edit { it[Keys.contentMode] = mode.name }
+
+    /** ANIME/MANGA/ALL choice of the explore search, kept between visits. */
+    val searchKind: Flow<String> = context.dataStore.data.map { it[Keys.searchKind].orEmpty() }
+    suspend fun setSearchKind(kind: String) = context.dataStore.edit { it[Keys.searchKind] = kind }
+
     /** Opening marked by the user for an anime; the same range applies to all its episodes. */
     fun opMark(animeId: String): Flow<OpMark?> = context.dataStore.data.map { prefs ->
         val start = prefs[longPreferencesKey("op_start_$animeId")]
@@ -338,5 +360,6 @@ internal fun Preferences.toSettings(): AppSettings {
         mobileDataQuality = this[Keys.mobileDataQuality] ?: d.mobileDataQuality,
         backgroundAudio = this[Keys.backgroundAudio] ?: d.backgroundAudio,
         videoResize = this[Keys.videoResize]?.let { runCatching { VideoResize.valueOf(it) }.getOrNull() } ?: d.videoResize,
+        hideMature = this[Keys.hideMature] ?: d.hideMature,
     )
 }

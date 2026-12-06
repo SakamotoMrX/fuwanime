@@ -32,6 +32,7 @@ import com.fuwanime.data.local.FuwaDatabase
 import com.fuwanime.data.local.SettingsStore
 import com.fuwanime.data.manga.MangaDownloadRepository
 import com.fuwanime.data.manga.MangaRepository
+import com.fuwanime.data.novel.NovelRepository
 import com.fuwanime.data.manga.MangaChapterTranslator
 import com.fuwanime.data.manga.MangaTranslateV2ChapterTranslator
 import com.fuwanime.data.meta.AniListApi
@@ -44,6 +45,7 @@ import com.fuwanime.data.remote.AnimeApiService
 import com.fuwanime.data.remote.ForceCache
 import com.fuwanime.data.remote.AnimekompiSource
 import com.fuwanime.data.remote.KuramanimeSource
+import com.fuwanime.data.remote.RajadonghuaSource
 import com.fuwanime.data.remote.NetworkStatus
 import com.fuwanime.data.remote.apiCacheClient
 import com.fuwanime.data.AppInstaller
@@ -83,9 +85,10 @@ class AppContainer(private val app: Application) {
     val animeRepository = AnimeRepository(
         AnimeApiService.create(apiHttpClient),
         AnimeApiService.create(apiHttpClient.newBuilder().addInterceptor(ForceCache).build()),
-        kuramanime = KuramanimeSource(httpClient, mature = { settingsStore.matureContent.first() }),
-        animekompi = AnimekompiSource(httpClient, mature = { settingsStore.matureContent.first() }),
-        mature = { settingsStore.matureContent.first() },
+        kuramanime = KuramanimeSource(httpClient, mature = { !settingsStore.hideMature.first() }),
+        animekompi = AnimekompiSource(httpClient, mature = { !settingsStore.hideMature.first() }),
+        rajadonghua = RajadonghuaSource(httpClient, mature = { !settingsStore.hideMature.first() }),
+        mature = { !settingsStore.hideMature.first() },
     )
 
     /** For writes that must outlive the screen that started them (e.g. saving progress on exit). */
@@ -142,7 +145,7 @@ class AppContainer(private val app: Application) {
                 val req = chain.request()
                 chain.proceed(
                     when {
-                        req.url.host == "api.shngm.io" -> req.newBuilder()
+                        req.url.host == "api.shinigami.io" -> req.newBuilder()
                             .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Mobile Safari/537.36")
                             .header("Accept", "application/json")
                             .build()
@@ -175,8 +178,8 @@ class AppContainer(private val app: Application) {
             webtoon = WebtoonSource(mangaHttpClient),
             kakaManga = KakaMangaSource(mangaHttpClient),
             mangaPark = MangaParkSource(mangaHttpClient),
-            rawkuma = RawkumaSource(mangaHttpClient, mature = { settingsStore.matureContent.first() }),
-            mature = { settingsStore.matureContent.first() },
+            rawkuma = RawkumaSource(mangaHttpClient, mature = { !settingsStore.hideMature.first() }),
+            mature = { !settingsStore.hideMature.first() },
         )
     }
 
@@ -184,6 +187,7 @@ class AppContainer(private val app: Application) {
 
     /** Downloaded manga chapters (app-private files), fetched one at a time by MangaDownloadWorker. */
     val mangaDownloads by lazy { MangaDownloadRepository(app, mangaDownloadDao, settingsStore) }
+    val novelRepository by lazy { NovelRepository(httpClient, database.novelProgressDao()) }
 
     /** Manga chapter translator: MangaTranslate only (no fallback source). */
     val mangaTranslator: MangaChapterTranslator by lazy {

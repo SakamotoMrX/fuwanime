@@ -41,7 +41,12 @@ class MangaRepository(
 ) {
     private val sourceCache = ConcurrentHashMap<String, List<Manga>>()
     private val mergedCache = ConcurrentHashMap<String, List<MangaChapter>>()
+    private val ownChapterCache = ConcurrentHashMap<String, List<MangaChapter>>()
     @Volatile private var releaseCache: Pair<Long, List<MangaRelease>>? = null
+
+    /** Hide explicit titles while the 18+ switch is on. */
+    private suspend fun visible(list: List<Manga>): List<Manga> =
+        if (mature()) list else list.filterNot { m -> m.tags.any(::isMatureAnimeGenre) }
 
     /** English browse/search backed by MangaPark and MangaKakalot (no Comix). */
     suspend fun browse(
@@ -62,7 +67,7 @@ class MangaRepository(
                 // English stays first: when both sources have a title, keep its translated entry in the grid.
                 dedupeByTitle(english.await() + raw.await())
             }
-            return MangaPage(items, items.size, 0)
+            return MangaPage(visible(items), items.size, 0)
         }
         // No native tag/status filter on MP/KK; return general listings and let UI degrade gracefully.
         val pageNum = (offset / PAGE_SIZE).coerceAtLeast(0) + 1
@@ -73,7 +78,7 @@ class MangaRepository(
             dedupeByTitle(english.await() + raw.await())
         }
         val total = if (items.size >= PAGE_SIZE / 2) offset + items.size + PAGE_SIZE else offset + items.size
-        return MangaPage(items, total, offset)
+        return MangaPage(visible(items), total, offset)
     }
 
     private suspend fun searchRawkuma(query: String): List<Manga> = try {
@@ -106,7 +111,8 @@ class MangaRepository(
 
     /** Popular Indonesian titles (Shinigami). */
     suspend fun popularIndonesia(page: Int = 1, type: MangaType? = null): MangaPage =
-        shinigami?.browse("popularity", null, page, type?.slug) ?: MangaPage(emptyList(), 0, 0)
+        shinigami?.browse("popularity", null, page, type?.slug)?.let { it.copy(items = visible(it.items)) }
+            ?: MangaPage(emptyList(), 0, 0)
 
     /** Shinigami, Komiku and Webtoon search results for [query]; empty when a source is off or fails. */
     suspend fun searchIndonesia(query: String): List<Manga> = coroutineScope {
@@ -116,7 +122,7 @@ class MangaRepository(
         val komikuHits = async { quiet { komiku?.search(query).orEmpty() } }
         val webtoonHits = async { quiet { webtoon?.search(query).orEmpty() } }
         shinigamiHits.await() + komikuHits.await() + webtoonHits.await()
-    }
+    }.let { visible(it) }
 
     /** Paged Indonesian search (Shinigami supports pages); Komiku/Webtoon included on page 1. */
     suspend fun searchIndonesiaPaged(query: String, page: Int = 1): MangaPage = coroutineScope {
@@ -136,7 +142,7 @@ class MangaRepository(
             page == 1 -> items.size
             else -> (page - 1) * PAGE_SIZE + (sh?.items?.size ?: 0)
         }
-        MangaPage(items, total, (page - 1) * PAGE_SIZE)
+        MangaPage(visible(items), total, (page - 1) * PAGE_SIZE)
     }
 
     /** English results from MangaPark & MangaKakalot (compat name kept for callers). */
@@ -152,12 +158,13 @@ class MangaRepository(
     suspend fun popularComix(page: Int = 1, type: MangaType? = null): MangaPage {
         val items = runCatching { withTimeoutOrNull(EN_TIMEOUT_MS) { browseEnglish(page) } }.getOrNull().orEmpty()
         val total = if (items.size >= PAGE_SIZE / 2) Int.MAX_VALUE else items.size
-        return MangaPage(items, total, (page - 1) * PAGE_SIZE)
+        return MangaPage(visible(items), total, (page - 1) * PAGE_SIZE)
     }
 
     /** Popular Komiku titles; [page] is 1-based, 10 per page. */
     suspend fun popularKomiku(page: Int = 1, type: MangaType? = null, genre: String? = null): MangaPage =
-        komiku?.browse("meta_value_num", page, type?.slug, genre) ?: MangaPage(emptyList(), 0, 0)
+        komiku?.browse("meta_value_num", page, type?.slug, genre)?.let { it.copy(items = visible(it.items)) }
+            ?: MangaPage(emptyList(), 0, 0)
 
     fun language(): String = appLanguage()
 
@@ -205,7 +212,7 @@ class MangaRepository(
         val results = found.mapIndexed { i, m ->
             async {
                 runCatching {
-                    if (i == 0) withTimeoutOrNull(PRIMARY_CHAPTERS_TIMEOUT_MS) { chapters(m.id) }
+                    if (i == 0) ownChapterCache[m.id] ?: withTimeoutOrNull(PRIMARY_CHAPTERS_TIMEOUT_MS) { chapters(m.id) }
                         ?: throw java.io.IOException("Chapters unavailable")
                     else withTimeoutOrNull(OTHER_CHAPTERS_TIMEOUT_MS) { chapters(m.id) }.orEmpty()
                 }
@@ -232,7 +239,18 @@ class MangaRepository(
     fun clearMerged(mangaId: String) {
         sourceCache.remove(mangaId)
         mergedCache.remove(mangaId)
+        ownChapterCache.remove(mangaId)
     }
+
+    /** The merged list when it is already known, so a reopened title shows at once. */
+    fun cachedMerged(mangaId: String): List<MangaChapter>? = mergedCache[mangaId]
+
+    /**
+     * The opened title's own chapters, shown while the other sources are still being searched;
+     * [mergedChapters] reuses them instead of asking that source twice.
+     */
+    suspend fun ownChapters(id: String): List<MangaChapter> =
+        withTimeoutOrNull(PRIMARY_CHAPTERS_TIMEOUT_MS) { chapters(id) }.orEmpty().also { if (it.isNotEmpty()) ownChapterCache[id] = it }
 
     private suspend fun findAlternatives(names: List<String>, includeRaw: Boolean = true): List<Manga> = coroutineScope {
         val lookups = buildList<suspend () -> Manga?> {
