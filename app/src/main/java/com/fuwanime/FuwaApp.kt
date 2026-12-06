@@ -4,6 +4,7 @@ import com.fuwanime.data.manga.KomikuSource
 import com.fuwanime.data.manga.KakaMangaSource
 import com.fuwanime.data.manga.MangaParkSource
 import com.fuwanime.data.manga.RawkumaSource
+import com.fuwanime.data.manga.RoomMangaCacheStore
 import com.fuwanime.data.manga.ShinigamiApi
 import com.fuwanime.data.manga.ShinigamiSource
 import com.fuwanime.data.manga.WebtoonSource
@@ -43,6 +44,7 @@ import com.fuwanime.playback.PlaybackHolder
 import java.io.File
 import java.util.concurrent.TimeUnit
 import com.fuwanime.data.remote.AnimeApiService
+import com.fuwanime.data.manga.mangaCacheClient
 import com.fuwanime.data.remote.ForceCache
 import com.fuwanime.data.remote.AnimekompiSource
 import com.fuwanime.data.remote.KuramanimeSource
@@ -80,7 +82,7 @@ class AppContainer(private val app: Application) {
     suspend fun cancelDataJobs() = com.fuwanime.data.cancelDataJobs(app)
 
     /** Last step of "Hapus semua data": database, credential files, caches, WebView data and folder grants. */
-    suspend fun wipeLocalState() = com.fuwanime.data.wipeLocalState(app, database, apiCache)
+    suspend fun wipeLocalState() = com.fuwanime.data.wipeLocalState(app, database, apiCache, mangaHttpCache, readerImageLoader)
 
     val settingsStore = SettingsStore(app)
     val libraryRepository = LibraryRepository(database)
@@ -145,7 +147,7 @@ class AppContainer(private val app: Application) {
 
     /** Shinigami's API answers browser-like clients; Comix, Komiku and Webtoon share this client. */
     val mangaHttpClient: OkHttpClient by lazy {
-        metaHttpClient.newBuilder()
+        val base = metaHttpClient.newBuilder()
             .addInterceptor { chain ->
                 val req = chain.request()
                 chain.proceed(
@@ -163,7 +165,10 @@ class AppContainer(private val app: Application) {
                 )
             }
             .build()
+        mangaCacheClient(base, mangaHttpCache)
     }
+    /** 20 MB disk cache for manga API responses; wiped by "Hapus semua data". */
+    val mangaHttpCache: Cache? by lazy { runCatching { Cache(app.cacheDir.resolve("manga_http"), 20L * 1024 * 1024) }.getOrNull() }
     /** Coil's client: same as [httpClient] plus the Referer Webtoon's image CDN demands (else thumbnails and panels get HTTP 403). */
     val imageHttpClient: OkHttpClient by lazy {
         httpClient.newBuilder()
@@ -173,6 +178,20 @@ class AppContainer(private val app: Application) {
                     if (isWebtoonImage(req.url.toString())) req.newBuilder().header("Referer", WT_REFERER).build() else req,
                 )
             }
+            .build()
+    }
+    /** Reader pages get their own disk and memory cache so a long chapter cannot evict library covers; no crossfade. Coil has no per-request disk cache, hence a second loader. */
+    val readerImageLoader: ImageLoader by lazy {
+        ImageLoader.Builder(app)
+            .components { add(OkHttpNetworkFetcherFactory(callFactory = { imageHttpClient })) }
+            .memoryCache { MemoryCache.Builder().maxSizePercent(app, 0.15).build() }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(app.cacheDir.resolve("reader_pages").toOkioPath())
+                    .maxSizeBytes(128L * 1024 * 1024)
+                    .build()
+            }
+            .crossfade(false)
             .build()
     }
     val mangaRepository by lazy {
@@ -185,6 +204,8 @@ class AppContainer(private val app: Application) {
             mangaPark = MangaParkSource(mangaHttpClient),
             rawkuma = RawkumaSource(mangaHttpClient, mature = { !settingsStore.hideMature.first() }),
             mature = { !settingsStore.hideMature.first() },
+            store = RoomMangaCacheStore(database.mangaCacheDao()),
+            httpCache = mangaHttpCache,
         )
     }
 

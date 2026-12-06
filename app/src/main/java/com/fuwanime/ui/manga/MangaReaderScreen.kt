@@ -7,7 +7,10 @@ import com.fuwanime.data.manga.isMangaParkId
 import com.fuwanime.data.manga.isRawkumaId
 import com.fuwanime.data.manga.isWebtoonId
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.Context
+import android.net.ConnectivityManager
+import android.os.PowerManager
 import android.content.ContextWrapper
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
@@ -33,6 +36,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -62,6 +66,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -86,6 +91,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -111,8 +117,10 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import com.fuwanime.FuwaApp
 import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
+import com.fuwanime.util.runSuspendCatching
 import com.fuwanime.R
 import com.fuwanime.data.local.MangaDownloadState
 import com.fuwanime.data.local.ReaderMode
@@ -120,6 +128,9 @@ import com.fuwanime.data.ProfileRepository
 import com.fuwanime.data.ProfileRules
 import com.fuwanime.data.local.SettingsStore
 import com.fuwanime.data.manga.ChapterTranslationState
+import com.fuwanime.util.perf
+import com.fuwanime.util.perfSpan
+import com.fuwanime.util.traceSection
 import com.fuwanime.data.manga.MangaChapterTranslator
 import com.fuwanime.data.manga.MangaTranslateWorker
 import com.fuwanime.data.manga.Manga
@@ -201,6 +212,8 @@ data class ReaderState(
     val generation: Int = 0,
 )
 
+private const val PREFETCH_TTL_MS = 5 * 60_000L
+
 class MangaReaderViewModel(
     private val mangaId: String,
     firstChapterId: String,
@@ -223,6 +236,7 @@ class MangaReaderViewModel(
     val translation: StateFlow<ChapterTranslationState> = _translation.asStateFlow()
 
     private var translationWorkJob: kotlinx.coroutines.Job? = null
+    private var openJob: kotlinx.coroutines.Job? = null
 
     val translationEnabled: StateFlow<Boolean> = settings.mangaTranslate
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
@@ -281,32 +295,75 @@ class MangaReaderViewModel(
             _translation.value = ChapterTranslationState()
         }
         _state.value = _state.value.copy(chapter = null, pages = null, error = null, requestedId = chapterId)
-        viewModelScope.launch {
-            try {
-                val pagesJob = async { runCatching { downloads.localPages(chapterId) ?: repo.pages(chapterId) } }
-                val (manga, chapters) = try {
-                    val manga = _state.value.manga ?: repo.detail(mangaId)
-                    manga to _state.value.chapters.ifEmpty {
+        prefetchingId = null
+        perf.start("reader.firstPage")
+        openJob?.cancel()
+        openJob = viewModelScope.launch {
+            val start = _state.value
+            readerLoad(
+                chapterId = chapterId,
+                knownManga = start.manga,
+                knownChapters = start.chapters,
+                saved = {
+                    library.historyFor(mangaId).first().let { rows ->
+                        val row = rows.firstOrNull { it.chapterId == chapterId }
+                        val any = row ?: rows.firstOrNull()
+                        ReaderSaved(
+                            row?.chapterLabel, row?.page,
+                            any?.let { Manga(mangaId, it.mangaTitle, it.coverUrl, "", emptyList(), MangaStatus.UNKNOWN, null, null) },
+                        )
+                    }
+                },
+                loadPages = { perfSpan("reader.pages") { downloads.localPages(chapterId) ?: freshPrefetched(chapterId) ?: repo.pages(chapterId) } },
+                loadDetails = {
+                    val manga = start.manga ?: repo.detail(mangaId)
+                    manga to start.chapters.ifEmpty {
                         val all = repo.mergedChapters(manga)
-                        val merged = readerLanguage(all, chapterId, repo.language())?.let { mergeChapters(all, it) } ?: all
+                        val merged = traceSection("reader.mergeChapters") { readerLanguage(all, chapterId, repo.language())?.let { mergeChapters(all, it) } ?: all }
                         all.firstOrNull { it.id == chapterId }?.let { withChapter(merged, it) } ?: merged
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    val row = downloads.row(chapterId)?.takeIf { it.state == MangaDownloadState.DONE.name } ?: throw e
-                    (_state.value.manga ?: Manga(row.mangaId, row.mangaTitle, row.coverUrl, "", emptyList(), MangaStatus.UNKNOWN, null, null)) to
-                        downloads.offline(mangaId)
+                },
+                offline = {
+                    downloads.row(chapterId)?.takeIf { it.state == MangaDownloadState.DONE.name }?.let { row ->
+                        (start.manga ?: Manga(row.mangaId, row.mangaTitle, row.coverUrl, "", emptyList(), MangaStatus.UNKNOWN, null, null)) to
+                            downloads.offline(mangaId)
+                    }
+                },
+            ).collect { load ->
+                if (!_state.value.acceptFor(chapterId)) return@collect
+                when (load) {
+                    is ReaderLoad.PagesReady -> _state.value = ReaderState(
+                        load.manga, load.chapters, load.chapter, load.pages, load.startPage,
+                        requestedId = chapterId, generation = _state.value.generation,
+                    )
+                    is ReaderLoad.DetailsReady -> _state.update { it.copy(manga = load.manga, chapters = load.chapters, chapter = load.chapter) }
+                    is ReaderLoad.Failed -> _state.value = _state.value.copy(error = errorText(load.error))
                 }
-                val saved = library.historyFor(mangaId).first().firstOrNull { it.chapterId == chapterId }
-                val chapter = readerChapter(chapters, chapterId, saved?.chapterLabel)
-                val pages = pagesJob.await().getOrThrow()
-                _state.value = ReaderState(manga, chapters, chapter, pages, readerStartIndex(saved?.page, pages.size), requestedId = chapterId, generation = _state.value.generation)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _state.value = _state.value.copy(error = errorText(e))
             }
+        }
+    }
+
+    private var prefetchingId: String? = null
+    private var prefetched: Triple<String, List<String>, Long>? = null
+
+    /** The prefetched list is used once, and only while its (possibly signed) URLs are still fresh. */
+    private fun freshPrefetched(chapterId: String): List<String>? =
+        prefetched?.takeIf { it.first == chapterId && System.currentTimeMillis() - it.third < PREFETCH_TTL_MS }?.second
+            .also { prefetched = null }
+
+    /** Fetches the next chapter's page list and keeps it for [open]. Null if already done/running or failed; a cancelled or failed fetch can retry. */
+    suspend fun prefetchNext(next: MangaChapter): List<String>? {
+        if (prefetchingId == next.id) return null
+        prefetchingId = next.id
+        var ok = false
+        try {
+            return repo.pages(next.id).also { prefetched = Triple(next.id, it, System.currentTimeMillis()); ok = true }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return null
+        } finally {
+            if (!ok) prefetchingId = null
         }
     }
 
@@ -325,8 +382,10 @@ class MangaReaderViewModel(
         }
     }
 
-    fun saveProgress(chapter: MangaChapter, page: Int, pageCount: Int, chapterLabel: String) {
+    fun saveProgress(chapterId: String, page: Int, pageCount: Int, chapterLabel: String) {
+        if (!_state.value.detailsLoaded()) return
         val manga = _state.value.manga ?: return
+        val chapter = _state.value.run { chapter?.takeIf { it.id == chapterId } ?: readerChapter(chapters, chapterId, chapterLabel) }
         appScope.launch {
             library.saveProgress(manga, chapter, chapterLabel, page, pageCount)
             refreshHomeSurfaces()
@@ -464,7 +523,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
-@OptIn(FlowPreview::class)
+@OptIn(FlowPreview::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun MangaReaderRoute(mangaId: String, chapterId: String, onBack: () -> Unit) {
     val ctx = LocalContext.current
@@ -529,10 +588,17 @@ fun MangaReaderRoute(mangaId: String, chapterId: String, onBack: () -> Unit) {
                 val showingTranslated = translation.pages != null
                 val pages = translation.pages ?: originalPages
                 val startPage = state.startPage.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+                var firstPageDrawn by remember { mutableStateOf(false) }
+                ReportDrawnWhen { firstPageDrawn }
+                val onFirstPage = { firstPageDrawn = true; perf.end("reader.firstPage"); Unit }
                 val readable = remember(state.chapters) { state.chapters.filter { it.externalUrl == null && it.pages > 0 } }
                 val next = nextChapter(readable, chapter.id)
                 val previous = previousChapter(readable, chapter.id)
-                val listState = rememberLazyListState(initialFirstVisibleItemIndex = if (startPage == 0) 0 else startPage + 1)
+                val screenHeightDp = LocalConfiguration.current.screenHeightDp
+                val listState = rememberLazyListState(
+                    initialFirstVisibleItemIndex = if (startPage == 0) 0 else startPage + 1,
+                    cacheWindow = remember(screenHeightDp) { LazyLayoutCacheWindow(ahead = (screenHeightDp * 1.5f).dp, behind = (screenHeightDp * 0.5f).dp) },
+                )
                 val pagerState = rememberPagerState(initialPage = startPage) { pages.size + if (next != null) 1 else 0 }
                 var openingNext by remember(chapter.id) { mutableStateOf(false) }
                 val openNext = {
@@ -577,15 +643,41 @@ fun MangaReaderRoute(mangaId: String, chapterId: String, onBack: () -> Unit) {
                         } else pagerState.currentPage.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
                     }.drop(1).collect { lastPage = it }
                 }
+                val latestLabel by rememberUpdatedState(label)
                 LaunchedEffect(chapter.id, readerMode) {
-                    snapshotFlow { currentPage }.distinctUntilChanged().debounce(1_000).collect { vm.saveProgress(chapter, it, pages.size, label) }
+                    snapshotFlow { currentPage }.distinctUntilChanged().debounce(1_000).collect { vm.saveProgress(chapter.id, it, pages.size, latestLabel) }
+                }
+                val readerLoader = remember(ctx) { (ctx.applicationContext as FuwaApp).container.readerImageLoader }
+                val preloader = remember(chapter.id, ctx) {
+                    val lowRam = (ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).isLowRamDevice
+                    ReaderPreloader(
+                        ahead = preloadAhead(lowRam),
+                        enabled = {
+                            !(ctx.getSystemService(Context.POWER_SERVICE) as PowerManager).isPowerSaveMode &&
+                                (ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).restrictBackgroundStatus !=
+                                ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
+                        },
+                        enqueue = { url -> readerLoader.enqueue(preloadRequest(ctx, url)).let { d -> { d.dispose() } } },
+                    )
+                }
+                DisposableEffect(preloader) { onDispose { preloader.cancelAll() } }
+                LaunchedEffect(preloader, pages, readerMode, next?.id) {
+                    val scope = this
+                    snapshotFlow { currentPage }.distinctUntilChanged().collect { page ->
+                        // Webtoon: the lazy list cacheWindow already covers the next pages.
+                        if (readerMode == ReaderMode.WEBTOON) preloader.cancelAll() else preloader.update(pages, page)
+                        if (next != null && shouldPrefetchNext(page, pages.size, true)) {
+                            scope.launch { vm.prefetchNext(next)?.let(preloader::warm) }
+                        }
+                    }
                 }
                 val latestPage by rememberUpdatedState(currentPage)
-                DisposableEffect(Unit) { onDispose { vm.saveProgress(chapter, latestPage, pages.size, label) } }
+                DisposableEffect(Unit) { onDispose { vm.saveProgress(chapter.id, latestPage, pages.size, latestLabel) } }
 
                 // Auto-translate on chapter open when enabled
-                LaunchedEffect(chapter.id, translationAvailable, translationEnabled) {
-                    if (translationAvailable && translationEnabled && !showingTranslated && !translation.running) {
+                val detailsLoaded = state.detailsLoaded()
+                LaunchedEffect(chapter.id, translationAvailable, translationEnabled, detailsLoaded) {
+                    if (detailsLoaded && translationAvailable && translationEnabled && !showingTranslated && !translation.running) {
                         vm.translateCurrentChapter()
                     }
                 }
@@ -700,13 +792,14 @@ fun MangaReaderRoute(mangaId: String, chapterId: String, onBack: () -> Unit) {
                         ) {
                             item(key = "credit-top") { Credit(chapter, Modifier.statusBarsPadding().padding(top = 56.dp, bottom = 8.dp)) }
                             itemsIndexed(pages, key = { i, _ -> "${chapter.id}-$i" }) { i, url ->
-                                Page(url = url, index = i, generation = state.generation, onFailed = vm::refreshPages)
+                                Page(url = url, index = i, generation = state.generation, onDrawn = { if (i == startPage) onFirstPage() }, onFailed = vm::refreshPages)
                             }
                             item(key = "end") { EndCard(label, chapter, next, onNext = openNext) }
                         }
                     } else {
                         HorizontalPager(
                             state = pagerState,
+                            beyondViewportPageCount = 1,
                             reverseLayout = readerMode == ReaderMode.RIGHT_TO_LEFT,
                             modifier = Modifier.fillMaxSize(),
                             key = { "${chapter.id}-$it" },
@@ -717,7 +810,7 @@ fun MangaReaderRoute(mangaId: String, chapterId: String, onBack: () -> Unit) {
                                 }
                             } else {
                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    ReaderPage(url = pages[page], index = page, generation = state.generation, onFailed = vm::refreshPages)
+                                    ReaderPage(url = pages[page], index = page, generation = state.generation, onDrawn = { if (page == startPage) onFirstPage() }, onFailed = vm::refreshPages)
                                 }
                             }
                         }
@@ -925,7 +1018,9 @@ private fun Credit(chapter: MangaChapter, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun Page(url: String, index: Int, generation: Int, onFailed: () -> Unit) {
+private fun Page(url: String, index: Int, generation: Int, onDrawn: () -> Unit, onFailed: () -> Unit) {
+    val ctx = LocalContext.current
+    val loader = remember(ctx) { (ctx.applicationContext as FuwaApp).container.readerImageLoader }
     val candidates = remember(url) { mangaPageCandidates(url).ifEmpty { listOf(url) } }
     var candidateIndex by remember(url, generation) { mutableIntStateOf(0) }
     val requestIndex = candidateIndex
@@ -937,10 +1032,11 @@ private fun Page(url: String, index: Int, generation: Int, onFailed: () -> Unit)
     ) {
         key(generation, requestIndex) {
             AsyncImage(
-                model = candidates[requestIndex], contentDescription = description, contentScale = ContentScale.FillWidth,
+                model = readerImageRequest(ctx, candidates[requestIndex]), imageLoader = loader, contentDescription = description, contentScale = ContentScale.FillWidth,
                 onState = { next ->
                     if (next is AsyncImagePainter.State.Error && requestIndex < candidates.lastIndex) { status = null; candidateIndex = requestIndex + 1 }
                     else status = next
+                    if (next is AsyncImagePainter.State.Success) onDrawn()
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -957,7 +1053,9 @@ private fun Page(url: String, index: Int, generation: Int, onFailed: () -> Unit)
 }
 
 @Composable
-private fun ReaderPage(url: String, index: Int, generation: Int, onFailed: () -> Unit) {
+private fun ReaderPage(url: String, index: Int, generation: Int, onDrawn: () -> Unit, onFailed: () -> Unit) {
+    val ctx = LocalContext.current
+    val loader = remember(ctx) { (ctx.applicationContext as FuwaApp).container.readerImageLoader }
     val candidates = remember(url) { mangaPageCandidates(url).ifEmpty { listOf(url) } }
     var candidateIndex by remember(url, generation) { mutableIntStateOf(0) }
     val requestIndex = candidateIndex
@@ -965,11 +1063,12 @@ private fun ReaderPage(url: String, index: Int, generation: Int, onFailed: () ->
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         key(generation, requestIndex) {
             AsyncImage(
-                model = candidates[requestIndex], contentDescription = stringResource(R.string.manga_reader_page_cd, index + 1),
+                model = readerImageRequest(ctx, candidates[requestIndex]), imageLoader = loader, contentDescription = stringResource(R.string.manga_reader_page_cd, index + 1),
                 contentScale = ContentScale.Fit,
                 onState = { next ->
                     if (next is AsyncImagePainter.State.Error && requestIndex < candidates.lastIndex) { status = null; candidateIndex = requestIndex + 1 }
                     else status = next
+                    if (next is AsyncImagePainter.State.Success) onDrawn()
                 },
                 modifier = Modifier.fillMaxSize(),
             )
