@@ -1,3 +1,8 @@
+import org.gradle.api.tasks.InputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.process.CommandLineArgumentProvider
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
@@ -21,6 +26,15 @@ if (buildingRelease && (releaseKeystore == null || releasePassword.isNullOrBlank
   )
 }
 
+// Room writes the schema JSON here at compile time; passed as a tracked input (Android docs pattern).
+class RoomSchemaArgProvider(
+  @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) val schemaDir: File,
+) : CommandLineArgumentProvider {
+  override fun asArguments() = listOf("room.schemaLocation=${schemaDir.path}")
+}
+
+ksp { arg(RoomSchemaArgProvider(file("schemas").apply { mkdirs() })) }
+
 android {
   namespace = "com.fuwanime"
   compileSdk = 37
@@ -33,8 +47,8 @@ android {
     targetSdk = 37
     // F-Droid & CI pass VERSION_CODE/VERSION_NAME as env vars. Fallback to fixed
     // values when not set (deterministic, not epoch minutes).
-    versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 42014000
-    versionName = System.getenv("VERSION_NAME") ?: "2.14.0"
+    versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 42015000
+    versionName = System.getenv("VERSION_NAME") ?: "2.15.0"
     // Instrumented tests exercise the real Comix OCR/translation pipeline on an emulator.
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     // Where the in-app updater looks for releases. Pinned to the official repo: a fork build or CI run must not
@@ -74,6 +88,8 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+  // Robolectric reads the merged variant assets, not the test source set; debug only, so release APKs stay untouched.
+  sourceSets["debug"].assets.srcDir("$projectDir/schemas")
   dependenciesInfo {
     includeInApk = false
   }
@@ -137,6 +153,7 @@ dependencies {
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
   testImplementation(libs.okhttp.mockwebserver)
+  testImplementation(libs.androidx.room.testing)
   testImplementation(libs.robolectric)
   testImplementation(libs.androidx.test.core)
   androidTestImplementation(libs.androidx.junit)
