@@ -1,4 +1,5 @@
 package com.fuwanime.ui.home
+import com.fuwanime.ui.components.FuwaLinearProgress
 
 import androidx.activity.compose.ReportDrawnWhen
 import com.fuwanime.R
@@ -14,6 +15,7 @@ import androidx.compose.material.icons.rounded.Restore
 import com.fuwanime.ui.components.FuwaSnackbarHost
 import com.fuwanime.ui.components.IconWithTooltip
 import androidx.compose.foundation.layout.heightIn
+import com.fuwanime.ui.components.LocalBlurEnabled
 import com.fuwanime.ui.components.LocalNavBarPadding
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
@@ -67,7 +69,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import com.fuwanime.ui.motion.LocalReduceMotion
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -476,11 +480,12 @@ private fun MangaContinueCard(entry: MangaHistoryEntity, onClick: () -> Unit, on
     ) {
         Column(Modifier.padding(8.dp)) {
             Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(MaterialTheme.shapes.small)) {
+                // Portrait cover shown whole (letterboxed), never cropped.
                 NetImage(
                     entry.coverUrl.orEmpty(),
                     Modifier.fillMaxSize(),
                     "${entry.mangaTitle} — ${entry.chapterLabel}",
-                    contentScale = ContentScale.Crop,
+                    contentScale = ContentScale.Fit,
                 )
                 Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.5f to Color.Transparent, 1f to ImageScrim.copy(alpha = 0.75f))))
                 Text(
@@ -575,8 +580,8 @@ private fun UpdateSheet(info: UpdateRepository.UpdateInfo, install: HomeViewMode
             when (install) {
                 is HomeViewModel.Install.Downloading -> {
                     Text(stringResource(R.string.browse_update_downloading), style = MaterialTheme.typography.labelLarge)
-                    if (install.progress >= 0f) LinearProgressIndicator(progress = { install.progress }, modifier = Modifier.fillMaxWidth())
-                    else LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (install.progress >= 0f) FuwaLinearProgress(Modifier.fillMaxWidth(), progress = { install.progress })
+                    else FuwaLinearProgress(Modifier.fillMaxWidth())
                 }
                 else -> {
                     val failure = when (install) {
@@ -668,18 +673,35 @@ private fun AmbientBackdrop(url: String, modifier: Modifier = Modifier) {
         model = remember(url) { ImageRequest.Builder(context).data(url).size(64).memoryCacheKey("$url#ambient").crossfade(250).build() },
         contentDescription = null,
         contentScale = ContentScale.Crop,
-        modifier = modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh).blur(36.dp, BlurredEdgeTreatment.Rectangle),
+        modifier = modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh).then(if (LocalBlurEnabled.current) Modifier.blur(36.dp, BlurredEdgeTreatment.Rectangle) else Modifier),
     )
+}
+
+/** Live TalkBack state: true while touch exploration is on. */
+@Composable
+private fun rememberTouchExplorationOn(): Boolean {
+    val am = LocalContext.current.getSystemService(android.content.Context.ACCESSIBILITY_SERVICE) as android.view.accessibility.AccessibilityManager
+    var on by remember { mutableStateOf(am.isTouchExplorationEnabled) }
+    DisposableEffect(am) {
+        val l = android.view.accessibility.AccessibilityManager.TouchExplorationStateChangeListener { on = it }
+        am.addTouchExplorationStateChangeListener(l)
+        onDispose { am.removeTouchExplorationStateChangeListener(l) }
+    }
+    return on
 }
 
 /** Featured carousel: large rounded tonal cards that peek past the edges, auto-advancing every 6s. */
 @Composable
 private fun HeroPager(items: List<Anime>, favoriteIds: Set<String>, onToggleFavorite: (Anime) -> Unit, onOpen: (Anime) -> Unit) {
     val pager = rememberPagerState { items.size }
-    LaunchedEffect(pager, items.size) {
-        while (items.size > 1) {
+    val talkBackOn = rememberTouchExplorationOn()
+    val reduceMotion = LocalReduceMotion.current
+    LaunchedEffect(pager, items.size, talkBackOn, reduceMotion) {
+        while (heroAutoAdvance(items.size, false, talkBackOn, reduceMotion)) {
             delay(6_000)
-            if (!pager.isScrollInProgress) pager.animateScrollToPage((pager.currentPage + 1) % items.size)
+            if (heroAutoAdvance(items.size, pager.isScrollInProgress, talkBackOn, reduceMotion)) {
+                pager.animateScrollToPage((pager.currentPage + 1) % items.size)
+            }
         }
     }
     Column(Modifier.padding(top = heroClearance())) {

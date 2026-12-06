@@ -17,6 +17,8 @@ import com.fuwanime.data.backup.BackupOutcome
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.NewReleases
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.Autorenew
 import androidx.activity.result.contract.ActivityResultContracts
@@ -29,7 +31,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import com.fuwanime.ui.components.readableWidth
 import com.fuwanime.ui.components.frostedStyle
 import dev.chrisbanes.haze.hazeSource
-import dev.chrisbanes.haze.hazeEffect
+import com.fuwanime.ui.components.frosted
 import dev.chrisbanes.haze.HazeState
 import android.os.Build
 import android.Manifest
@@ -52,6 +54,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BlurOff
 import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteForever
@@ -174,7 +177,7 @@ class SettingsViewModel(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsRoute(onBack: () -> Unit, onOpenLegal: (String) -> Unit, onOpenProfile: () -> Unit, onOpenSourceStatus: () -> Unit = {}, onQrSend: () -> Unit = {}, onQrReceive: () -> Unit = {}) {
+fun SettingsRoute(onBack: () -> Unit, onOpenLegal: (String) -> Unit, onOpenProfile: () -> Unit, onOpenSourceStatus: () -> Unit = {}, onOpenStorage: () -> Unit = {}, onQrSend: () -> Unit = {}, onQrReceive: () -> Unit = {}) {
     val vm: SettingsViewModel = fuwaViewModel { c, _ ->
         SettingsViewModel(c.settingsStore, c.libraryRepository, c.downloadRepository, c.mangaDownloads, c.backupRepository, c::refreshHomeSurfaces, c::cancelDataJobs, c::wipeLocalState)
     }
@@ -183,6 +186,7 @@ fun SettingsRoute(onBack: () -> Unit, onOpenLegal: (String) -> Unit, onOpenProfi
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var confirm by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    var showWhatsNew by remember { mutableStateOf(false) }
     val backupPrefs by vm.backupPrefs.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val res = context.resources
@@ -297,7 +301,7 @@ fun SettingsRoute(onBack: () -> Unit, onOpenLegal: (String) -> Unit, onOpenProfi
                 scrollBehavior = scrollBehavior,
                 // Transparent so the frosted layer shows the list scrolling underneath.
                 colors = TopAppBarDefaults.largeTopAppBarColors(containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent),
-                modifier = Modifier.hazeEffect(hazeState, frostedStyle()),
+                modifier = Modifier.frosted(hazeState),
             )
         },
         snackbarHost = { FuwaSnackbarHost(snackbar) },
@@ -345,6 +349,9 @@ fun SettingsRoute(onBack: () -> Unit, onOpenLegal: (String) -> Unit, onOpenProfi
             item {
                 SwitchRow(Icons.Rounded.Contrast, stringResource(R.string.mine_amoled), stringResource(R.string.mine_amoled_desc), s.amoledBlack) {
                     vm.update { setAmoledBlack(it) }
+                }
+                SwitchRow(Icons.Rounded.BlurOff, stringResource(R.string.mine_reduce_transparency), stringResource(R.string.mine_reduce_transparency_desc), s.reduceTransparency) {
+                    vm.update { setReduceTransparency(it) }
                 }
             }
 
@@ -624,6 +631,7 @@ fun SettingsRoute(onBack: () -> Unit, onOpenLegal: (String) -> Unit, onOpenProfi
                     com.fuwanime.crash.openIssue(context, (context.applicationContext as FuwaApp).crashStore.pending())
                 }
             }
+            item { ActionRow(Icons.Rounded.NewReleases, stringResource(R.string.mine_whats_new), stringResource(R.string.mine_whats_new_desc)) { showWhatsNew = true } }
             item {
                 ActionRow(Icons.Rounded.Info, stringResource(R.string.mine_version, BuildConfig.VERSION_NAME), stringResource(R.string.mine_version_desc), onClick = null)
             }
@@ -633,6 +641,7 @@ fun SettingsRoute(onBack: () -> Unit, onOpenLegal: (String) -> Unit, onOpenProfi
         }
     }
 
+    if (showWhatsNew) com.fuwanime.ui.legal.WhatsNewDialog { showWhatsNew = false }
     confirm?.let { (title, action) ->
         AlertDialog(
             onDismissRequest = { confirm = null },

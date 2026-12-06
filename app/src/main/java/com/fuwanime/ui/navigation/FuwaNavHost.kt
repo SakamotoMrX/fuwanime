@@ -23,9 +23,6 @@ import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.expandHorizontally
 import com.fuwanime.ui.components.frostedStyle
 import com.fuwanime.ui.components.LocalNavBarPadding
-import dev.chrisbanes.haze.hazeSource
-import dev.chrisbanes.haze.hazeEffect
-import dev.chrisbanes.haze.HazeState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -55,6 +52,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
@@ -118,6 +116,8 @@ import com.fuwanime.ui.motion.LocalNavScope
 import com.fuwanime.ui.motion.LocalReduceMotion
 import com.fuwanime.ui.motion.LocalSharedScope
 import com.fuwanime.ui.motion.Motion
+import com.fuwanime.ui.motion.OpenManga
+import com.fuwanime.ui.motion.predictiveBackScale
 import com.fuwanime.ui.motion.rememberReduceMotion
 import com.fuwanime.data.Episode
 import com.fuwanime.ui.detail.DetailRoute
@@ -126,6 +126,7 @@ import com.fuwanime.ui.home.HomeRoute
 import com.fuwanime.ui.library.LibraryRoute
 import com.fuwanime.ui.legal.LegalRoute
 import com.fuwanime.ui.settings.SourceStatusRoute
+import com.fuwanime.ui.settings.StorageRoute
 import com.fuwanime.ui.player.PlayerRoute
 import com.fuwanime.ui.detail.TrailerPlayerRoute
 import com.fuwanime.ui.schedule.ScheduleRoute
@@ -150,10 +151,12 @@ internal object Routes {
     const val PROFILE = "profile"
     const val LEGAL = "legal/{type}"
     const val SOURCE_STATUS = "source_status"
+    const val STORAGE = "storage"
     const val MANGA_TAB = "manga_tab"
-    const val MANGA_DETAIL = "manga/{mangaId}"
+    const val MANGA_DETAIL = "manga/{mangaId}?from={from}"
 
-    fun mangaDetail(id: String) = "manga/${Uri.encode(id)}"
+    /** [from] names the row the cover was tapped in; it keys the shared poster transition. */
+    fun mangaDetail(id: String, from: String? = null) = "manga/${Uri.encode(id)}?from=${Uri.encode(from.orEmpty())}"
     const val MANGA_READER = "manga/{mangaId}/read/{chapterId}"
     fun mangaReader(mangaId: String, chapterId: String) = "manga/${Uri.encode(mangaId)}/read/${Uri.encode(chapterId)}"
 
@@ -189,23 +192,30 @@ private enum class Tab(val route: String, @StringRes val label: Int, val icon: I
     LIBRARY(Routes.LIBRARY, R.string.common_tab_library, Icons.Outlined.VideoLibrary, Icons.Rounded.VideoLibrary),
 }
 
-/** Detail and player sit on top of the tabs; moving to or from them is a fade under a shared element. */
-private fun NavBackStackEntry.isOverlay() = destination.route == Routes.DETAIL || destination.route == Routes.PLAYER
+/** Detail, player and the manga detail/reader sit on top of the tabs; moving to or from them is a slide under a shared element. */
+private fun NavBackStackEntry.isOverlay() = destination.route in OverlayRoutes
+
+private val OverlayRoutes = setOf(Routes.DETAIL, Routes.PLAYER, Routes.MANGA_DETAIL, Routes.MANGA_READER)
 
 private val NavInactive: Color
     @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant
 
-private val FadeThroughIn = fadeIn(tween(Motion.Medium, 90, Motion.EmphasizedDecelerate)) +
-    scaleIn(tween(Motion.Medium, 90, Motion.EmphasizedDecelerate), initialScale = 0.94f)
-private val FadeThroughOut = fadeOut(tween(90, easing = Motion.EmphasizedAccelerate))
+// shortcut: nav transitions are plain vals outside composition, so they use the Motion tokens with tween, not
+// MaterialTheme.motionScheme specs; move them when the NavHost transitions can read composition.
+private val FadeThroughIn = fadeIn(tween(Motion.Medium, Motion.FadeThroughDelay, Motion.EmphasizedDecelerate)) +
+    scaleIn(tween(Motion.Medium, Motion.FadeThroughDelay, Motion.EmphasizedDecelerate), initialScale = Motion.FadeThroughScale)
+private val FadeThroughOut = fadeOut(tween(Motion.FadeThroughOut, easing = Motion.EmphasizedAccelerate))
 // The page underneath is always fully visible, so the flying poster never floats over an empty screen (the old
 // fade-through left ~100 ms of blank). Opening: the new page slides in ~10% and covers it in 150 ms. Closing: the
 // page beneath is there at once (slides back, no fade) while the top page slides off and fades in 150 ms.
-private val PageIn = slideInHorizontally(tween(Motion.Page, easing = Motion.EmphasizedDecelerate)) { it / 10 } +
+private val PageIn = slideInHorizontally(tween(Motion.Page, easing = Motion.EmphasizedDecelerate)) { it / Motion.PageShiftDivisor } +
     fadeIn(tween(Motion.Cover, easing = LinearEasing))
 private val PageOut = fadeOut(tween(Motion.Long), targetAlpha = 1f) // stays put and visible until the poster lands
-private val PageBackIn = slideInHorizontally(tween(Motion.Page, easing = Motion.EmphasizedDecelerate)) { -it / 10 }
-private val PageBackOut = slideOutHorizontally(tween(Motion.Page, easing = Motion.EmphasizedAccelerate)) { it / 10 } +
+private val PageBackIn = slideInHorizontally(tween(Motion.Page, easing = Motion.EmphasizedDecelerate)) { -it / Motion.PageShiftDivisor }
+// Predictive back drives this with the gesture progress: the leaving page shrinks and slides, the page beneath is
+// already there (no blank screen).
+private val PageBackOut = slideOutHorizontally(tween(Motion.Page, easing = Motion.EmphasizedAccelerate)) { it / Motion.PageShiftDivisor } +
+    scaleOut(tween(Motion.Page, easing = Motion.EmphasizedAccelerate), targetScale = predictiveBackScale(1f)) +
     fadeOut(tween(Motion.Cover, easing = LinearEasing))
 
 private fun AnimatedContentTransitionScope<NavBackStackEntry>.involvesOverlay() =
@@ -265,7 +275,8 @@ fun FuwaNavHost(initialTarget: LaunchTarget? = null, onInitialTargetConsumed: ()
         nav.navigate(Routes.player(animeId, ep.id, ep.number, thumb, shared))
     }
     val reduceMotion = rememberReduceMotion()
-    val openManga: (String) -> Unit = { nav.navigate(Routes.mangaDetail(it)) }
+    val openMangaFrom: OpenManga = { id, from -> nav.navigate(Routes.mangaDetail(id, from)) }
+    val openManga: (String) -> Unit = { openMangaFrom(it, "") }
     // Fresh Explore entry (no restoreState) so the new genre/focus arguments take effect.
     val openExplore: (String?, Boolean) -> Unit = { genre, focus ->
         nav.navigate(Routes.explore(genre, focus)) {
@@ -292,7 +303,6 @@ fun FuwaNavHost(initialTarget: LaunchTarget? = null, onInitialTargetConsumed: ()
     // Wide screens get a rail beside the content; phones get a bar floating over it, frosted, with lists padded by
     // LocalNavBarPadding so their last items scroll clear of it.
     val rail = useNavRail(LocalConfiguration.current.screenWidthDp)
-    val hazeState = remember { HazeState() }
     val density = LocalDensity.current
     var barHeight by remember { mutableStateOf(0.dp) }
     val colors = MaterialTheme.colorScheme
@@ -336,7 +346,7 @@ fun FuwaNavHost(initialTarget: LaunchTarget? = null, onInitialTargetConsumed: ()
         val navPad = navContentPadding(rail, currentTab != null, barHeight.value, systemNav.value).dp
         Box(Modifier.weight(1f).fillMaxHeight()) {
           CompositionLocalProvider(LocalNavBarPadding provides navPad) {
-            Box(Modifier.fillMaxSize().hazeSource(hazeState)) {
+            Box(Modifier.fillMaxSize()) {
             SharedTransitionLayout {
                 CompositionLocalProvider(LocalSharedScope provides this, LocalReduceMotion provides reduceMotion) {
                     NavHost(
@@ -352,7 +362,7 @@ fun FuwaNavHost(initialTarget: LaunchTarget? = null, onInitialTargetConsumed: ()
                             Scoped {
                                 if (reading) {
                                     MangaTabScreen(
-                                        onMangaClick = openManga,
+                                        onMangaClick = openMangaFrom,
                                         onRead = { m, c -> nav.navigate(Routes.mangaReader(m, c)) },
                                         headerRes = R.string.common_tab_home,
                                         onSettings = { nav.navigate(Routes.SETTINGS) },
@@ -390,23 +400,27 @@ fun FuwaNavHost(initialTarget: LaunchTarget? = null, onInitialTargetConsumed: ()
                                 ExploreRoute(
                                     focusSearch = entry.arguments?.getBoolean("focus") == true,
                                     onAnimeClick = openAnime,
-                                    onMangaClick = openManga,
+                                    onMangaClick = openMangaFrom,
                                     onNovelClick = { nav.navigate(Routes.NOVEL) },
                                     mangaMode = reading,
                                 )
                             }
                         }
                         composable(Routes.MANGA_TAB) {
-                            Scoped { MangaTabScreen(onMangaClick = openManga, onRead = { m, c -> nav.navigate(Routes.mangaReader(m, c)) }, onNovel = { nav.navigate(Routes.NOVEL) }) }
+                            Scoped { MangaTabScreen(onMangaClick = openMangaFrom, onRead = { m, c -> nav.navigate(Routes.mangaReader(m, c)) }, onNovel = { nav.navigate(Routes.NOVEL) }) }
                         }
                         composable(
                             Routes.MANGA_DETAIL,
-                            arguments = listOf(navArgument("mangaId") { type = NavType.StringType }),
+                            arguments = listOf(
+                                navArgument("mangaId") { type = NavType.StringType },
+                                navArgument("from") { type = NavType.StringType; defaultValue = "" },
+                            ),
                         ) { entry ->
                             val id = entry.arguments?.getString("mangaId").orEmpty()
                             Scoped {
                                 MangaDetailRoute(
                                     id,
+                                    origin = entry.from(),
                                     onBack = { nav.popBackStack() },
                                     onRead = { m, c -> nav.navigate(Routes.mangaReader(m, c)) },
                                     onGenre = { pendingMangaGenre.value = it; nav.navigateTab(Routes.MANGA_TAB) },
@@ -546,11 +560,13 @@ fun FuwaNavHost(initialTarget: LaunchTarget? = null, onInitialTargetConsumed: ()
                                     onOpenLegal = { type -> nav.navigate(Routes.legal(type)) },
                                     onOpenProfile = { nav.navigate(Routes.PROFILE) },
                                     onOpenSourceStatus = { nav.navigate(Routes.SOURCE_STATUS) },
+                                    onOpenStorage = { nav.navigate(Routes.STORAGE) },
                                     onQrSend = { nav.navigate(Routes.QR_EXPORT) },
                                     onQrReceive = { nav.navigate(Routes.QR_SCAN) },
                                 )
                             }
                         }
+                        composable(Routes.STORAGE) { Scoped { StorageRoute(onBack = { nav.popBackStack() }) } }
                         composable(Routes.SOURCE_STATUS) { Scoped { SourceStatusRoute(onBack = { nav.popBackStack() }) } }
                         composable(Routes.QR_EXPORT) { Scoped { QrExportRoute(onBack = { nav.popBackStack() }) } }
                         composable(Routes.QR_SCAN) { Scoped { QrScanRoute(onBack = { nav.popBackStack() }) } }

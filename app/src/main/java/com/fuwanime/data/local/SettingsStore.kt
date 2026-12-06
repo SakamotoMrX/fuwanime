@@ -17,6 +17,8 @@ import com.fuwanime.data.OpMark
 import com.fuwanime.data.manga.LastOutcome
 import com.fuwanime.data.manga.decodeLastOutcomes
 import com.fuwanime.data.manga.encodeLastOutcomes
+import com.fuwanime.ui.legal.Onboarding
+import com.fuwanime.ui.legal.migratedFirstRunDone
 import com.fuwanime.ui.library.FavoriteSort
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.firstOrNull
@@ -34,6 +36,8 @@ data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val dynamicColor: Boolean = false,
     val amoledBlack: Boolean = false,
+    /** Opaque bars instead of frosted glass; blur also turns itself off on low-RAM devices. */
+    val reduceTransparency: Boolean = false,
     /** Preferred stream height (e.g. 720); the closest available source is picked. */
     val preferredQuality: Int = 720,
     /** Quality preset: "auto" (network-aware), "data_saver", "best", or "manual" ([preferredQuality]). */
@@ -75,6 +79,7 @@ internal object Keys {
     val themeMode = stringPreferencesKey("theme_mode")
     val dynamicColor = booleanPreferencesKey("dynamic_color")
     val amoledBlack = booleanPreferencesKey("amoled_black")
+    val reduceTransparency = booleanPreferencesKey("reduce_transparency")
     val preferredQuality = intPreferencesKey("preferred_quality")
     val qualityMode = stringPreferencesKey("quality_mode")
     val autoPlayNext = booleanPreferencesKey("auto_play_next")
@@ -101,6 +106,9 @@ internal object Keys {
     val homeLastOpenMs = longPreferencesKey("home_last_open_ms")
     /** Age confirmation is a consent record, kept when user data is wiped. */
     val ageConfirmed = booleanPreferencesKey("age_confirmed")
+    /** Install bookkeeping for onboarding; kept on wipe and never backed up (see isBackedUpSetting). */
+    val firstRunDone = booleanPreferencesKey("first_run_done")
+    val lastSeenVersionCode = intPreferencesKey("last_seen_version_code")
     val backgroundAudio = booleanPreferencesKey("background_audio")
     val videoResize = stringPreferencesKey("video_resize")
     val mangaTranslate = booleanPreferencesKey("manga_translate")
@@ -198,20 +206,40 @@ class SettingsStore(private val context: Context) {
 
     suspend fun confirmAge() = context.dataStore.edit { it[Keys.ageConfirmed] = true }
 
+    /** Null while a flag was never written. */
+    val onboarding: Flow<Onboarding> = context.dataStore.data.map { Onboarding(it[Keys.firstRunDone], it[Keys.lastSeenVersionCode]) }
+
+    /** An install that confirmed its age before this feature existed skips the first run. Run before the UI reads [onboarding]. */
+    suspend fun migrateExistingInstall() = context.dataStore.edit {
+        migratedFirstRunDone(it[Keys.ageConfirmed] == true, it[Keys.firstRunDone], it[Keys.lastSeenVersionCode])?.let { v -> it[Keys.firstRunDone] = v }
+    }
+
+    suspend fun completeFirstRun(versionCode: Int) = context.dataStore.edit {
+        it[Keys.firstRunDone] = true
+        it[Keys.lastSeenVersionCode] = versionCode
+    }
+
+    suspend fun setLastSeenVersionCode(code: Int) = context.dataStore.edit { it[Keys.lastSeenVersionCode] = code }
+
     /**
      * Deletes every user-created preference (theme, qualities, OP marks, update bookkeeping).
-     * The age confirmation is kept so the gate does not reappear after a data wipe.
+     * The age confirmation and the onboarding flags are kept so neither the gate nor the first run reappears after a wipe.
      */
     suspend fun clearUserData() = context.dataStore.edit { prefs ->
         val age = prefs[Keys.ageConfirmed]
+        val firstRun = prefs[Keys.firstRunDone]
+        val lastSeen = prefs[Keys.lastSeenVersionCode]
         prefs.clear()
         if (age != null) prefs[Keys.ageConfirmed] = age
+        if (firstRun != null) prefs[Keys.firstRunDone] = firstRun
+        if (lastSeen != null) prefs[Keys.lastSeenVersionCode] = lastSeen
     }
 
 
     suspend fun setThemeMode(mode: ThemeMode) = context.dataStore.edit { it[Keys.themeMode] = mode.name }
     suspend fun setDynamicColor(enabled: Boolean) = context.dataStore.edit { it[Keys.dynamicColor] = enabled }
     suspend fun setAmoledBlack(enabled: Boolean) = context.dataStore.edit { it[Keys.amoledBlack] = enabled }
+    suspend fun setReduceTransparency(enabled: Boolean) = context.dataStore.edit { it[Keys.reduceTransparency] = enabled }
     suspend fun setPreferredQuality(height: Int) = context.dataStore.edit { it[Keys.preferredQuality] = height }
     suspend fun setQualityMode(mode: String) = context.dataStore.edit { it[Keys.qualityMode] = mode }
     suspend fun setAutoPlayNext(enabled: Boolean) = context.dataStore.edit { it[Keys.autoPlayNext] = enabled }
@@ -368,6 +396,7 @@ internal fun Preferences.toSettings(): AppSettings {
         themeMode = this[Keys.themeMode]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: d.themeMode,
         dynamicColor = this[Keys.dynamicColor] ?: d.dynamicColor,
         amoledBlack = this[Keys.amoledBlack] ?: d.amoledBlack,
+        reduceTransparency = this[Keys.reduceTransparency] ?: d.reduceTransparency,
         preferredQuality = this[Keys.preferredQuality] ?: d.preferredQuality,
         qualityMode = this[Keys.qualityMode] ?: d.qualityMode,
         autoPlayNext = this[Keys.autoPlayNext] ?: d.autoPlayNext,

@@ -1,4 +1,5 @@
 package com.fuwanime.ui.explore
+import com.fuwanime.ui.components.FuwaLoading
 
 import com.fuwanime.ui.components.GenreSheet
 import com.fuwanime.ui.components.GenreChip
@@ -113,6 +114,7 @@ import com.fuwanime.ui.manga.mangaStatusLabel
 import com.fuwanime.ui.manga.toPoster
 import com.fuwanime.ui.motion.Motion
 import com.fuwanime.ui.motion.OpenAnime
+import com.fuwanime.ui.motion.OpenManga
 import com.fuwanime.ui.motion.rememberStaggerState
 import com.fuwanime.ui.motion.staggerIn
 import com.fuwanime.util.fuwaViewModel
@@ -129,7 +131,7 @@ fun availableAnimeGenres(matureContent: Boolean): List<String> =
     if (matureContent) GeneralAnimeGenres + MATURE_ANIME_GENRES else GeneralAnimeGenres
 
 @Composable
-fun ExploreRoute(focusSearch: Boolean, onAnimeClick: OpenAnime, onMangaClick: (String) -> Unit, onNovelClick: () -> Unit, mangaMode: Boolean = false) {
+fun ExploreRoute(focusSearch: Boolean, onAnimeClick: OpenAnime, onMangaClick: OpenManga, onNovelClick: () -> Unit, mangaMode: Boolean = false) {
     val vm: ExploreViewModel = fuwaViewModel { c, h ->
         ExploreViewModel(c.animeRepository, c.libraryRepository, c.mangaRepository, c.settingsStore, h)
     }
@@ -151,7 +153,7 @@ private fun ExploreScreen(
     focusSearch: Boolean,
     vm: ExploreViewModel,
     onAnimeClick: OpenAnime,
-    onMangaClick: (String) -> Unit,
+    onMangaClick: OpenManga,
     onNovelClick: () -> Unit,
     mangaMode: Boolean,
 ) {
@@ -477,7 +479,7 @@ private fun ResultsGrid(
     state: ExploreUiState,
     vm: ExploreViewModel,
     onAnimeClick: OpenAnime,
-    onMangaClick: (String) -> Unit,
+    onMangaClick: OpenManga,
     topPad: Dp,
     mangaMode: Boolean,
     onNovelClick: () -> Unit,
@@ -550,7 +552,8 @@ private fun ResultsGrid(
                 items(state.mangaResults, key = { "manga-" + it.id }) { manga ->
                     PosterCard(
                         manga.toPoster(),
-                        onClick = { onMangaClick(manga.id) },
+                        onClick = { onMangaClick(manga.id, "manga-search") },
+                        sharedOrigin = "manga-search",
                         modifier = Modifier.animateItem(),
                         caption = mangaCaption(manga.status),
                     )
@@ -584,7 +587,7 @@ private fun ResultsGrid(
             if (state.loadingMore || (!state.endReached && state.error == null)) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 3.dp)
+                        FuwaLoading(Modifier.size(28.dp))
                     }
                 }
             }
