@@ -35,6 +35,7 @@ class ReaderTallStripDecodeTest {
         val base = readerImageRequest(ctx, server.url("/p.png").toString())
         val res = loader.execute(base.newBuilder().size(Size(1080, Dimension.Undefined)).build())
         server.shutdown()
+        if (res is coil3.request.ErrorResult) throw AssertionError("TALLSTRIP error " + res.throwable.toString(), res.throwable)
         val img = (res as SuccessResult).image
         println("TALLSTRIP decoded ${img.width}x${img.height} from 1080x12000")
         assertTrue("decoded ${img.width}x${img.height}", img.width >= 1080)
