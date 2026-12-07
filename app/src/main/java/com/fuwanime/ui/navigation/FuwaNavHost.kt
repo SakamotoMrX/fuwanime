@@ -1,12 +1,17 @@
 package com.fuwanime.ui.navigation
 
+import android.os.Build
+import androidx.compose.animation.animateColorAsState
+import com.fuwanime.data.local.AppSettings
+import com.fuwanime.ui.theme.LocalFuwaDark
+import com.fuwanime.ui.theme.modeAccent
+import com.fuwanime.ui.theme.withAccent
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import com.fuwanime.ui.manga.MangaTabScreen
 import com.fuwanime.ui.manga.MangaReaderRoute
 import com.fuwanime.ui.manga.MangaDetailRoute
-import com.fuwanime.ui.manga.pendingMangaGenre
 import com.fuwanime.ui.novel.NovelRoute
 import com.fuwanime.ui.novel.NovelDetailRoute
 import com.fuwanime.ui.novel.NovelReaderRoute
@@ -20,6 +25,17 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.runtime.getValue
+import com.fuwanime.ui.components.IncognitoBadge
 import androidx.compose.animation.expandHorizontally
 import com.fuwanime.ui.components.frostedStyle
 import com.fuwanime.ui.components.LocalNavBarPadding
@@ -83,7 +99,6 @@ import com.fuwanime.ui.components.OfflinePill
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.SmallFloatingActionButton
 import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -91,7 +106,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavBackStackEntry
@@ -154,7 +168,6 @@ internal object Routes {
     const val LEGAL = "legal/{type}"
     const val SOURCE_STATUS = "source_status"
     const val STORAGE = "storage"
-    const val MANGA_TAB = "manga_tab"
     const val MANGA_DETAIL = "manga/{mangaId}?from={from}"
 
     /** [from] names the row the cover was tapped in; it keys the shared poster transition. */
@@ -187,11 +200,18 @@ internal object Routes {
         "trailer?url=${Uri.encode(url)}&title=${Uri.encode(title)}&thumb=${Uri.encode(thumb)}"
 }
 
-private enum class Tab(val route: String, @StringRes val label: Int, val icon: ImageVector, val selectedIcon: ImageVector) {
+internal enum class Tab(val route: String, @StringRes val label: Int, val icon: ImageVector, val selectedIcon: ImageVector) {
     HOME(Routes.HOME, R.string.common_tab_home, Icons.Outlined.Home, Icons.Rounded.Home),
     EXPLORE(Routes.EXPLORE, R.string.common_tab_explore, Icons.Outlined.Explore, Icons.Rounded.Explore),
     SCHEDULE(Routes.SCHEDULE, R.string.common_tab_schedule, Icons.Outlined.CalendarMonth, Icons.Rounded.CalendarMonth),
     LIBRARY(Routes.LIBRARY, R.string.common_tab_library, Icons.Outlined.VideoLibrary, Icons.Rounded.VideoLibrary),
+}
+
+/** Tab icon; the Library tab shows a book in Manga mode, the others do not change. */
+internal fun tabIcon(tab: Tab, reading: Boolean, selected: Boolean): ImageVector = when {
+    tab == Tab.LIBRARY && reading -> if (selected) Icons.AutoMirrored.Rounded.MenuBook else Icons.AutoMirrored.Outlined.MenuBook
+    selected -> tab.selectedIcon
+    else -> tab.icon
 }
 
 /** Detail, player and the manga detail/reader sit on top of the tabs; moving to or from them is a slide under a shared element. */
@@ -251,13 +271,44 @@ private fun NavHostController.navigateTab(route: String) = navigate(route) {
     restoreState = true
 }
 
-@OptIn(ExperimentalSharedTransitionApi::class)
+@OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun FuwaNavHost(
     initialTarget: LaunchTarget? = null,
     onInitialTargetConsumed: () -> Unit = {},
     // Hoisted by the activity so the back stack survives the host leaving composition while locked.
     nav: androidx.navigation.NavHostController = rememberNavController(),
+) {
+    val store = (LocalContext.current.applicationContext as FuwaApp).container.settingsStore
+    val reading = store.contentMode.collectAsStateWithLifecycle(ContentMode.ANIME).value == ContentMode.READING
+    val settings by store.settings.collectAsStateWithLifecycle(AppSettings())
+    val base = MaterialTheme.colorScheme
+    val dynamic = settings.dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val target = base.withAccent(if (dynamic) null else modeAccent(reading, LocalFuwaDark.current))
+    // Effects spec has no overshoot; reduce motion snaps.
+    val spec = MaterialTheme.motionScheme.defaultEffectsSpec<Color>()
+    val snap = rememberReduceMotion()
+    @Composable fun anim(c: Color) = if (snap) c else animateColorAsState(c, spec, label = "accent").value
+    val scheme = base.copy(
+        primary = anim(target.primary),
+        onPrimary = anim(target.onPrimary),
+        primaryContainer = anim(target.primaryContainer),
+        onPrimaryContainer = anim(target.onPrimaryContainer),
+    )
+    MaterialTheme(
+        colorScheme = scheme,
+        motionScheme = MaterialTheme.motionScheme,
+        typography = MaterialTheme.typography,
+        shapes = MaterialTheme.shapes,
+    ) { FuwaNavHostBody(initialTarget, onInitialTargetConsumed, nav) }
+}
+
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+private fun FuwaNavHostBody(
+    initialTarget: LaunchTarget?,
+    onInitialTargetConsumed: () -> Unit,
+    nav: androidx.navigation.NavHostController,
 ) {
     val backStack by nav.currentBackStackEntryAsState()
     val destination = backStack?.destination
@@ -267,9 +318,10 @@ fun FuwaNavHost(
     val contentMode by container.settingsStore.contentMode.collectAsStateWithLifecycle(ContentMode.ANIME)
     val reading = contentMode == ContentMode.READING
     val modeScope = rememberCoroutineScope()
-    val toggleMode: () -> Unit = {
-        modeScope.launch { container.settingsStore.setContentMode(if (reading) ContentMode.ANIME else ContentMode.READING) }
+    val setMode: (Boolean) -> Unit = { toReading ->
+        modeScope.launch { container.settingsStore.setContentMode(if (toReading) ContentMode.READING else ContentMode.ANIME) }
     }
+    val incognito by container.settingsStore.incognito.collectAsStateWithLifecycle(initialValue = false)
     val animeRepository = container.animeRepository
     val netState by container.networkStatus.state.collectAsStateWithLifecycle()
     val openAnime: (Anime, String) -> Unit = { anime, from ->
@@ -340,11 +392,7 @@ fun FuwaNavHost(
                 exit = shrinkHorizontally(shrinkTowards = Alignment.Start) + slideOutHorizontally { -it },
             ) {
                 NavigationRail(containerColor = colors.surfaceContainerLow) {
-                    Tab.entries.take(2).forEach { tab -> RailItem(tab, currentTab, ::onTab, railColors) }
-                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        ModeNavFab(reading = reading, onToggle = toggleMode)
-                    }
-                    Tab.entries.drop(2).forEach { tab -> RailItem(tab, currentTab, ::onTab, railColors) }
+                    Tab.entries.forEach { tab -> RailItem(tab, currentTab, reading, ::onTab, railColors) }
                 }
             }
         }
@@ -352,7 +400,27 @@ fun FuwaNavHost(
         val navPad = navContentPadding(rail, currentTab != null, barHeight.value, systemNav.value).dp
         Box(Modifier.weight(1f).fillMaxHeight()) {
           CompositionLocalProvider(LocalNavBarPadding provides navPad) {
-            Box(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize()) {
+            AnimatedVisibility(
+                visible = currentTab != null,
+                enter = if (reduceMotion) EnterTransition.None else expandVertically(),
+                exit = if (reduceMotion) ExitTransition.None else shrinkVertically(),
+            ) {
+                ModeTopBar(
+                    reading = reading,
+                    onModeChange = setMode,
+                    showSearch = currentTab != Tab.EXPLORE,
+                    onSearch = { openExplore(null, true) },
+                    onSettings = { nav.navigate(Routes.SETTINGS) },
+                    incognito = incognito,
+                    onTurnOffIncognito = { modeScope.launch { container.settingsStore.setIncognito(false) } },
+                )
+            }
+            // The bar already pads the status bar, so tab screens below it must not pad it again.
+            Box(
+                Modifier.weight(1f).fillMaxWidth()
+                    .then(if (currentTab != null) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier),
+            ) {
             SharedTransitionLayout {
                 CompositionLocalProvider(LocalSharedScope provides this, LocalReduceMotion provides reduceMotion) {
                     NavHost(
@@ -365,14 +433,13 @@ fun FuwaNavHost(
                         popExitTransition = { if (involvesOverlay()) PageBackOut else FadeThroughOut },
                     ) {
                         composable(Routes.HOME) {
-                            Scoped {
-                                if (reading) {
+                            Scoped { ModeCrossfade(reading) { r ->
+                                if (r) {
                                     MangaTabScreen(
                                         onMangaClick = openMangaFrom,
                                         onRead = { m, c -> nav.navigate(Routes.mangaReader(m, c)) },
-                                        headerRes = R.string.common_tab_home,
-                                        onSettings = { nav.navigate(Routes.SETTINGS) },
-                                        onNovel = { nav.navigate(Routes.NOVEL) },
+                                        onUpdatesAll = { nav.navigate(Routes.UPDATES) },
+                                        onGenre = { g -> openExplore(g, false) },
                                     )
                                 } else {
                                 HomeRoute(
@@ -387,13 +454,11 @@ fun FuwaNavHost(
                                         )
                                     },
                                     onMangaContinue = { h -> nav.navigate(Routes.mangaReader(h.mangaId, h.chapterId)) },
-                                    onSearch = { openExplore(null, true) },
-                                    onSettings = { nav.navigate(Routes.SETTINGS) },
                                     onSchedule = { nav.navigateTab(Routes.SCHEDULE) },
                                     onExplore = { g -> openExplore(g, false) },
                                 )
                                 }
-                            }
+                            } }
                         }
                         composable(
                             Routes.EXPLORE,
@@ -409,11 +474,9 @@ fun FuwaNavHost(
                                     onMangaClick = openMangaFrom,
                                     onNovelClick = { nav.navigate(Routes.NOVEL) },
                                     mangaMode = reading,
+                                    genre = entry.arguments?.getString("genre").orEmpty(),
                                 )
                             }
-                        }
-                        composable(Routes.MANGA_TAB) {
-                            Scoped { MangaTabScreen(onMangaClick = openMangaFrom, onRead = { m, c -> nav.navigate(Routes.mangaReader(m, c)) }, onNovel = { nav.navigate(Routes.NOVEL) }) }
                         }
                         composable(
                             Routes.MANGA_DETAIL,
@@ -429,7 +492,13 @@ fun FuwaNavHost(
                                     origin = entry.from(),
                                     onBack = { nav.popBackStack() },
                                     onRead = { m, c -> nav.navigate(Routes.mangaReader(m, c)) },
-                                    onGenre = { pendingMangaGenre.value = it; nav.navigateTab(Routes.MANGA_TAB) },
+                                    onGenre = { g ->
+                                        // A manga genre only makes sense in the reading-mode Explore.
+                                        modeScope.launch {
+                                            container.settingsStore.setContentMode(ContentMode.READING)
+                                            openExplore(g, false)
+                                        }
+                                    },
                                 )
                             }
                         }
@@ -474,17 +543,20 @@ fun FuwaNavHost(
                             }
                         }
                         composable(Routes.SCHEDULE) {
-                            Scoped {
-                                if (reading) {
-                                    ReadingScheduleRoute(onMangaClick = openManga, onNovelClick = { nav.navigate(Routes.NOVEL) })
+                            Scoped { ModeCrossfade(reading) { r ->
+                                if (r) {
+                                    ReadingScheduleRoute(
+                                        onMangaClick = openMangaFrom,
+                                        onRead = { m, c -> nav.navigate(Routes.mangaReader(m, c)) },
+                                        onNovelClick = { nav.navigate(Routes.NOVEL) })
                                 } else {
                                     ScheduleRoute(onAnimeClick = openAnime)
                                 }
-                            }
+                            } }
                         }
                         composable(Routes.LIBRARY) {
-                            Scoped {
-                                if (reading) {
+                            Scoped { ModeCrossfade(reading) { r ->
+                                if (r) {
                                     ReadingLibraryRoute(onMangaClick = openManga)
                                 } else {
                                 LibraryRoute(
@@ -492,14 +564,13 @@ fun FuwaNavHost(
                                     onResume = { e -> nav.navigate(playerRouteFor(e, "library")) },
                                     onPlayDownload = { d -> nav.navigate(Routes.player(d.animeId, d.episodeId, d.episodeNumber)) },
                                     onStats = { nav.navigate(Routes.STATS) },
-                                    onSettings = { nav.navigate(Routes.SETTINGS) },
                                     onUpdates = { nav.navigate(Routes.UPDATES) },
                                     onMangaClick = openManga,
                                     onQrSend = { nav.navigate(Routes.QR_EXPORT) },
                                     onQrReceive = { nav.navigate(Routes.QR_SCAN) },
                                 )
                                 }
-                            }
+                            } }
                         }
                         composable(
                             Routes.DETAIL,
@@ -602,7 +673,14 @@ fun FuwaNavHost(
                 }
             }
             }
+            }
             // Floats over the tab content just above the bar, so showing it never shifts the layout.
+            if (incognito && currentTab == null) {
+                IncognitoBadge(
+                    onTurnOff = { modeScope.launch { container.settingsStore.setIncognito(false) } },
+                    modifier = Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.statusBars).padding(end = 8.dp, top = 2.dp),
+                )
+            }
             if (currentTab != null) {
                 OfflinePill(netState, reduceMotion, Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp + navPad))
             }
@@ -622,25 +700,12 @@ fun FuwaNavHost(
                             .drawBehind { drawLine(colors.outlineVariant, Offset.Zero, Offset(size.width, 0f), 1.dp.toPx()) },
                         containerColor = colors.surfaceContainer,
                     ) {
-                        Tab.entries.take(2).forEach { tab ->
+                        Tab.entries.forEach { tab ->
                             val selected = tab == currentTab
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = { onTab(tab) },
-                                icon = { Icon(if (selected) tab.selectedIcon else tab.icon, null) },
-                                label = { NavLabel(stringResource(tab.label), selected) },
-                                colors = itemColors,
-                            )
-                        }
-                        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                            ModeNavFab(reading = reading, onToggle = toggleMode)
-                        }
-                        Tab.entries.drop(2).forEach { tab ->
-                            val selected = tab == currentTab
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { onTab(tab) },
-                                icon = { Icon(if (selected) tab.selectedIcon else tab.icon, null) },
+                                icon = { Icon(tabIcon(tab, reading, selected), null) },
                                 label = { NavLabel(stringResource(tab.label), selected) },
                                 colors = itemColors,
                             )
@@ -657,6 +722,7 @@ fun FuwaNavHost(
 private fun RailItem(
     tab: Tab,
     currentTab: Tab?,
+    reading: Boolean,
     onTab: (Tab) -> Unit,
     colors: NavigationRailItemColors,
 ) {
@@ -664,26 +730,10 @@ private fun RailItem(
     NavigationRailItem(
         selected = selected,
         onClick = { onTab(tab) },
-        icon = { Icon(if (selected) tab.selectedIcon else tab.icon, null) },
+        icon = { Icon(tabIcon(tab, reading, selected), null) },
         label = { NavLabel(stringResource(tab.label), selected) },
         colors = colors,
     )
-}
-
-/** Centre button that flips Anime/Donghua browsing to Reading and back; its icon shows the target mode. */
-@Composable
-private fun ModeNavFab(reading: Boolean, onToggle: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    SmallFloatingActionButton(
-        onClick = onToggle,
-        containerColor = colors.primary,
-        contentColor = colors.onPrimary,
-    ) {
-        Icon(
-            if (reading) Icons.Rounded.PlayCircle else Icons.AutoMirrored.Rounded.MenuBook,
-            stringResource(if (reading) R.string.nav_to_anime else R.string.nav_to_manga),
-        )
-    }
 }
 
 @Composable

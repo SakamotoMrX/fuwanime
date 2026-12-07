@@ -1,10 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="nav_to_manga">Beralih ke Baca (manga, manhwa, manhua, light novel)</string>
-    <string name="nav_to_anime">Beralih ke Anime dan Donghua</string>
+    <string name="mode_anime">Anime</string>
+    <string name="mode_manga">Manga</string>
+    <string name="mode_switch_desc">Mode konten</string>
+    <string name="mode_switched_anime">Mode Anime aktif</string>
+    <string name="mode_switched_manga">Mode Manga aktif</string>
     <string name="browse_search_reading">Cari manga, manhwa, manhua, atau light novel</string>
     <string name="reading_schedule_title">Jadwal Bacaan</string>
-    <string name="reading_schedule_subtitle">Chapter terbaru manga, manhwa, manhua, dan light novel</string>
+    <string name="reading_schedule_subtitle">Chapter yang terdeteksi di Koleksimu dan update terbaru dari sumber</string>
+    <string name="reading_schedule_tab_latest">Terbaru</string>
+    <string name="reading_schedule_detected">Terdeteksi %1$s</string>
+    <string name="reading_schedule_more">+%1$d chapter</string>
+    <string name="reading_schedule_note_tz">Hari mengikuti WIB dan waktu aplikasi mendeteksi chapter, bukan jam rilis resmi.</string>
+    <string name="reading_schedule_empty_day">Belum ada chapter terdeteksi di hari ini.</string>
+    <string name="reading_schedule_empty_library">Tambahkan manga yang masih berjalan ke Koleksi; update chapter akan muncul di sini.</string>
     <string name="reading_schedule_empty">Belum ada update chapter.</string>
     <string name="reading_library_title">Koleksi Bacaan</string>
     <string name="reading_library_subtitle">Lanjutkan membaca dan judul favoritmu</string>
@@ -24,4 +33,9 @@
     <string name="novel_next_chapter">Bab %1$d →</string>
     <string name="novel_font_smaller">Perkecil</string>
     <string name="novel_font_larger">Perbesar</string>
+    <string name="reading_schedule_estimated">Perkiraan</string>
+    <string name="reading_schedule_estimated_every">Sekitar tiap %1$d hari</string>
+    <string name="reading_schedule_estimated_daily">Sekitar tiap hari</string>
+    <string name="reading_schedule_estimated_note">Perkiraan dari tanggal chapter sebelumnya; bisa meleset.</string>
+    <string name="reading_schedule_unknown">Belum cukup data atau hiatus</string>
 </resources>
