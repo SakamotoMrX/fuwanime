@@ -16,6 +16,7 @@ ke layanan MangaTranslate lewat akun sekali pakai yang dibuat otomatis (lihat ba
   riwayat pencarian (maksimal 12 entri).
 - Profil, XP, misi, dan bingkai yang dibuka.
 - Pengaturan aplikasi, tautan anime ke AniList (cache), dan statistik sumber.
+- Token akses AniList (hanya jika kamu menghubungkan akun AniList) dan progres episode yang sudah dikirim.
 - File yang diunduh: episode, chapter manga, dan berkas CBZ.
 - Hasil terjemahan manga (cache halaman).
 - File akun penerjemah: email sekali pakai, kata sandi, dan kunci API akun MangaTranslate yang dibuat
@@ -37,6 +38,8 @@ dipilih pengguna. Tidak ada satu pun yang dikirim ke pengembang.
 
 ## Koneksi ke layanan pihak ketiga
 
+Jika kamu menghubungkan AniList (opsional, mati secara default), judul dan nomor episode yang selesai kamu tonton dikirim ke `anilist.co` memakai token akunmu; token disimpan di berkas yang tidak ikut cadangan dan dihapus saat putus atau hapus data.
+
 Aplikasi terhubung langsung dari perangkat ke situs berikut. Alamat IP dan User-Agent terlihat oleh
 setiap situs yang dihubungi.
 
@@ -56,6 +59,8 @@ saat aplikasi berjalan. Daftar sumber manga yang aktif diambil dari GitHub (`raw
 GitHub melihat alamat IP dan User-Agent-mu seperti situs lain. Daftar itu bisa mengganti alamat sebuah
 sumber; situs pengganti menerima data yang sama seperti yang diterima sumber itu biasanya (alamat IP,
 User-Agent, Referer, dan judul atau kata kunci yang kamu cari).
+
+**Sinkronisasi WebDAV bersifat opsional dan nonaktif secara bawaan.** Jika kamu mengisi alamat server WebDAV sendiri (wajib https), aplikasi mengirim dan mengambil file cadangan (favorit, riwayat tonton, progres) ke server itu dengan nama pengguna dan kata sandi yang kamu isi. Server tersebut milikmu, bukan milik kami, dan file-nya tidak dienkripsi di sisi aplikasi. Kredensial disimpan di file privat yang tidak ikut cadangan dan dihapus oleh "Hapus semua data" (file di server tidak ikut terhapus). Penghapusan item tidak ikut tersinkron.
 
 **Terjemahan manga memakai layanan cloud, bukan di perangkat.** Saat pengguna menerjemahkan chapter,
 gambar halaman manga diunggah ke server MangaTranslate dan hasilnya diunduh kembali. Agar bisa memakai
