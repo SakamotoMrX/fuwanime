@@ -43,8 +43,8 @@ class ModeTopBarTest {
         val settings = File("src/main/java/com/fuwanime/ui/settings/SettingsScreen.kt").readText()
         assertFalse(top.contains("onSearch"))
         assertFalse(top.contains("Icons.Rounded.Favorite"))
-        assertTrue(top.indexOf("onAccount") > top.indexOf("R.string.browse_settings"))
-        assertTrue(top.indexOf("TopBarAvatar(profile") > top.indexOf("onAccount"))
+        assertTrue(top.indexOf("R.string.account_section_title") > top.indexOf("R.string.browse_settings"))
+        assertTrue(top.indexOf("TopBarAvatar(profile") > top.indexOf("R.string.account_section_title"))
         assertFalse(settings.contains("https://trakteer.id"))
     }
 }
