@@ -93,7 +93,7 @@ class AccountSyncRepository(
         email: String,
         password: String,
         serverUrl: String = DEFAULT_ACCOUNT_SERVER_URL,
-    ): AccountResult<AccountUser> {
+    ): AccountResult<AuthResponse> {
         return when (val res = api.register(username, email, password, serverUrl)) {
             is AccountResult.Error -> res
             is AccountResult.Ok -> {
@@ -107,21 +107,40 @@ class AccountSyncRepository(
                     ),
                 )
                 syncNow()
-                AccountResult.Ok(res.data.user)
+                AccountResult.Ok(res.data)
             }
         }
     }
 
-    suspend fun logout(): AccountResult<Unit> = api.logout()
+    suspend fun logout(): AccountResult<Unit> {
+        val res = api.logout()
+        _syncState.value = SyncState.Idle
+        return res
+    }
+
+    suspend fun deleteAccount(password: String): AccountResult<Unit> {
+        val res = api.deleteAccount(password)
+        if (res is AccountResult.Ok) _syncState.value = SyncState.Idle
+        return res
+    }
 
     suspend fun syncNow(): AccountResult<Long> = syncMutex.withLock {
         val auth = authStore.current() ?: return@withLock AccountResult.Error(401, "Not logged in")
         _syncState.value = SyncState.Syncing
 
+        val syncStartedAt = System.currentTimeMillis()
+        val preBackup = backupRepository.currentBackup()
+        val preKeys = AccountSyncDiff.extractDeletableKeys(preBackup)
+        val localTombstones = AccountSyncDiff.computeLocalTombstones(
+            previousKnownKeys = auth.knownKeys,
+            currentKeys = preKeys,
+            now = syncStartedAt,
+        )
+
         // 1. Pull remote changes since lastSyncedAt
         val pulled = mutableListOf<SyncItemDto>()
         var since = auth.lastSyncedAt
-        var serverTime = System.currentTimeMillis()
+        var serverTime = syncStartedAt
         while (true) {
             when (val pull = api.pullSync(since = since, limit = 500)) {
                 is AccountResult.Error -> {
@@ -137,13 +156,27 @@ class AccountSyncRepository(
             }
         }
 
-        if (pulled.isNotEmpty()) {
-            val remoteFile = itemsToBackupFile(pulled, serverTime)
+        val (rawActivePulled, remoteTombstones) = AccountSyncDiff.partitionPulledItems(pulled)
+        val localTombstoneKeys = localTombstones.mapTo(HashSet()) { it.entityType to it.entityKey }
+        val activePulled = rawActivePulled.filterNot {
+            (it.entityType to it.entityKey) in localTombstoneKeys && it.clientUpdatedAt <= syncStartedAt
+        }
+        if (activePulled.isNotEmpty()) {
+            val remoteFile = itemsToBackupFile(activePulled, serverTime)
             backupRepository.restore(remoteFile)
         }
+        if (remoteTombstones.isNotEmpty()) {
+            backupRepository.deleteSyncedEntities(remoteTombstones)
+        }
 
-        // 2. Push local snapshot (batched in chunks of 500)
-        val localItems = backupFileToItems(backupRepository.currentBackup())
+        // 2. Push local snapshot + local tombstones (batched in chunks of 500)
+        val postBackup = backupRepository.currentBackup()
+        val settingSnapshots = AccountSyncDiff.resolveSettingTimestamps(
+            currentSettings = postBackup.settings,
+            previousSnapshots = auth.settingSnapshots,
+            now = syncStartedAt,
+        )
+        val localItems = backupFileToItems(postBackup, settingSnapshots) + localTombstones
         for (chunk in localItems.chunked(500)) {
             when (val push = api.pushSync(chunk)) {
                 is AccountResult.Error -> {
@@ -156,7 +189,12 @@ class AccountSyncRepository(
             }
         }
 
-        authStore.updateLastSyncedAt(serverTime)
+        val postKeys = AccountSyncDiff.extractDeletableKeys(postBackup)
+        authStore.updateSyncMetadata(
+            timestamp = serverTime,
+            knownKeys = postKeys,
+            settingSnapshots = settingSnapshots,
+        )
         _syncState.value = SyncState.Success(serverTime)
         AccountResult.Ok(serverTime)
     }
@@ -165,7 +203,10 @@ class AccountSyncRepository(
     private fun <T> toMap(adapter: JsonAdapter<T>, value: T): Map<String, Any?> =
         (adapter.toJsonValue(value) as? Map<String, Any?>).orEmpty()
 
-    private fun backupFileToItems(file: BackupFile): List<SyncItemDto> {
+    private fun backupFileToItems(
+        file: BackupFile,
+        settingSnapshots: Map<String, SettingSyncSnapshot>,
+    ): List<SyncItemDto> {
         val now = file.createdAt
         val out = ArrayList<SyncItemDto>(128)
 
@@ -215,7 +256,8 @@ class AccountSyncRepository(
             out.add(SyncItemDto("novel_progress", n.slug, toMap(novelAdapter, n), n.updatedAt))
         }
         file.settings.forEach { s ->
-            out.add(SyncItemDto("settings", s.key, toMap(settingAdapter, s), now))
+            val ts = settingSnapshots[s.key]?.updatedAt ?: now
+            out.add(SyncItemDto("settings", s.key, toMap(settingAdapter, s), ts))
         }
         return out
     }
