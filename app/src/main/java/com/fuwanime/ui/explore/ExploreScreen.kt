@@ -202,7 +202,7 @@ private fun ExploreScreen(
             .onSizeChanged { headerPx = it.height }
             .padding(top = 8.dp, bottom = 6.dp),
     ) {
-        val randomAction = state.results.takeIf { it.isNotEmpty() }?.let { r -> { pickRandom(r)?.let { onAnimeClick(it, "explore") } } }
+        val randomAction: (() -> Unit)? = state.results.takeIf { it.isNotEmpty() }?.let { r -> { pickRandom(r)?.let { onAnimeClick(it, "explore") }; Unit } }
         val randomCd = stringResource(R.string.browse_random_cd)
         // Row 1: M3 tonal search pill with inline Random dice (when empty) or Clear button.
         TextField(

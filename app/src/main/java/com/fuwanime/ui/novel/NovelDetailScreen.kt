@@ -63,7 +63,7 @@ fun NovelDetailRoute(slug: String, onRead: (slug: String, number: Int) -> Unit, 
             val n = novel
             if (n == null) {
                 Box(Modifier.fillMaxSize(), Alignment.Center) {
-                    if (error != null) ErrorState(UiText.Plain(error!!), onRetry = { retryKey++ }) else FuwaLoading()
+                    if (error != null) ErrorState(UiText.raw(error!!), onRetry = { retryKey++ }) else FuwaLoading()
                 }
             } else {
                 var synopsisExpanded by rememberSaveable(slug) { mutableStateOf(false) }

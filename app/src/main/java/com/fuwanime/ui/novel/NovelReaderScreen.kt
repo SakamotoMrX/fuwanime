@@ -72,7 +72,7 @@ fun NovelReaderRoute(slug: String, number: Int, onNavigate: (Int) -> Unit, onBac
         Box(Modifier.fillMaxSize().padding(pad)) {
             when {
                 loading -> FuwaLoading(Modifier.align(Alignment.Center))
-                error != null -> ErrorState(UiText.Plain(error!!), onRetry = { retryKey++ })
+                error != null -> ErrorState(UiText.raw(error!!), onRetry = { retryKey++ })
                 text.isBlank() -> Text(stringResource(R.string.novel_chapter_empty), Modifier.padding(24.dp).align(Alignment.Center))
                 else -> Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 20.dp)) {
                     Text(chapterLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
