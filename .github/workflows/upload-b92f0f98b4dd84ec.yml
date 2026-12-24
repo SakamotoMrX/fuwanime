@@ -1,0 +1,120 @@
+name: Film live check
+
+# Temporary diagnostic on a test branch: runs the production parsers against the real sites. Never merged.
+on:
+  push:
+    branches: [test/film-live]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
+        with:
+          gradle-version: "9.3.1"
+
+      - name: Write the diagnostic test
+        run: |
+          cat > core/src/desktopTest/kotlin/com/fuwanime/FilmLiveTest.kt <<'KOTLIN'
+          package com.fuwanime
+
+          import com.fuwanime.data.*
+          import com.fuwanime.data.remote.*
+          import java.util.concurrent.TimeUnit
+          import kotlinx.coroutines.runBlocking
+          import okhttp3.OkHttpClient
+          import okhttp3.Request
+          import org.junit.Test
+
+          /** Diagnostic only: opens films the way the player does, against the real sites. */
+          class FilmLiveTest {
+              private fun log(s: String) = println("DIAG " + s.replace("\n", " "))
+              private val client = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
+              private val stack = AnimeStack(client, client, null, { true }, { DEFAULT_SOURCE_ORDER }, { _, c -> { c } }, { true })
+              private val repo = stack.repository
+              private val check = LinkCheck(client) { AnimekompiSource.BASE }
+              private val api = AnimeApiService.create(client)
+              private val od = OtakudesuSource(client); private val kr = KuramanimeSource(client); private val ak = AnimekompiSource(client)
+
+              private suspend fun <T> attempt(what: String, block: suspend () -> T): T? = try { block() } catch (e: Throwable) { log("$what ERROR ${e::class.simpleName}: ${e.message}"); null }
+              private suspend fun links(s: EpisodeStream?) = s?.sources.orEmpty().take(6).map { it.server + " " + it.quality + " " + it.url.substringBefore('?').take(90) + " opens=" + check.opens(it.url) }
+
+              /** Raw body of one page, trimmed: shows what the parser had to work with. */
+              private fun raw(url: String, from: String = "") = try {
+                  client.newCall(Request.Builder().url(url).header("User-Agent", AnimekompiSource.UA).build()).execute().use { r ->
+                      val b = r.body!!.string(); log("  raw ${r.code} ${url.substringBefore('?').take(110)} len=${b.length} ${(if (from in b) b.substring(b.indexOf(from)) else b).replace(Regex("\\s+"), " ").take(1500)}")
+                  }
+              } catch (e: Exception) { log("  raw FAIL $e") }
+
+              private suspend fun open(tag: String, title: String, ep: Episode) {
+                  val primary = repo.stream(ep.id)
+                  val t = System.currentTimeMillis()
+                  val r = repo.withFallback(primary, ep.id, ep.number) { title }
+                  log("  $tag '$title' ep='${ep.number}' id=${ep.id.take(90)} own=${primary.fold({ it.sources.size.toString() }, { it.toString() })} lookup=${System.currentTimeMillis() - t}ms RESULT=${if (r.isSuccess) "OK " + r.getOrThrow().sources.take(2).map { it.server + it.quality } else "FAIL"}")
+              }
+
+              @Test fun a_theFilm() = runBlocking {
+                  val names = listOf("Toki wo Kakeru Shoujo", "Toki wo Kakeru Shoujo [The Girl Who Leapt Through Time]", "The Girl Who Leapt Through Time", "Kakeru")
+                  for ((name, search) in listOf<Pair<String, suspend (String) -> List<Anime>>>(
+                      "main" to { q -> repo.explore(0, keyword = q).getOrThrow() }, "ak" to ak::search, "od" to od::search, "kr" to kr::search)) {
+                      val seen = HashSet<String>()
+                      for (q in names) {
+                          val hits = attempt("$name '$q'") { search(q) }.orEmpty()
+                          log("$name '$q' -> ${hits.size}")
+                          for (h in hits.filter { a -> listOf("toki wo", "leapt").any { it in a.title.lowercase() } && seen.add(a.id) }) {
+                              log(" hit '${h.title}' key=${matchKey(h.title)} id=${h.id} type=${h.type} alt=${h.alternativeTitles}")
+                              val eps = repo.episodePage(h.id, 0).onFailure { log("  eps $it") }.getOrNull().orEmpty()
+                              log("  episodes=${eps.map { it.number + "/" + it.title + "/" + it.id }.take(5)}")
+                              val ep = eps.firstOrNull() ?: continue
+                              val own = repo.stream(ep.id)
+                              log("  own=${own.fold({ "ok" }, { it.toString() })} links=${links(own.getOrNull())}")
+                              if (name == "ak") raw("${AnimekompiSource.BASE}/api/episodes/${AnimekompiId.parts(ep.id)?.second}", "\"sources\"")
+                              if (name == "od") raw("${OtakudesuSource.BASE}/episode/${OtakudesuId.parts(ep.id)?.second}/", "class=\"download\"")
+                              if (name == "main") { val s = attempt("s") { api.stream(ep.id) }; log("  rawMain ${s.toString().take(700)}") }
+                              open(name, h.title, ep)
+                          }
+                      }
+                  }
+              }
+
+              @Test fun b_filmsOnMain() = runBlocking {
+                  for (type in listOf("MOVIE")) {
+                      val l = attempt("type") { api.exploreByType(type, 0, "views").data?.movie.orEmpty().map { it.toAnime() } }.orEmpty()
+                      log("MAIN $type -> ${l.size}")
+                      for (a in l.take(30)) {
+                          val eps = repo.episodePage(a.id, 0).getOrNull().orEmpty()
+                          val ep = eps.lastOrNull(); if (ep == null) { log("  MAIN '${a.title}' no episodes"); continue }
+                          open("MAIN", a.title, ep)
+                      }
+                  }
+              }
+
+              @Test fun c_filmsOnAnimekompi() = runBlocking {
+                  val l = attempt("ak type") { ak.byType("movie").items }.orEmpty()
+                  log("AK movie -> ${l.size}")
+                  for (a in l.take(30)) {
+                      val eps = repo.episodePage(a.id, 0).getOrNull().orEmpty()
+                      val ep = eps.lastOrNull(); if (ep == null) { log("  AK '${a.title}' no episodes"); continue }
+                      open("AK", a.title, ep)
+                  }
+              }
+          }
+          KOTLIN
+
+      - name: Open films like the player does
+        run: |
+          gradle :core:desktopTest -PskipRust=true --tests '*FilmLiveTest' || true
+          grep -h "DIAG" core/build/test-results/desktopTest/*.xml | sed 's/<system-out><!\[CDATA\[//' | tee diag.txt
+          { echo '```'; cat diag.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
