@@ -1,6 +1,7 @@
 package com.fuwanime.ui.theme
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -81,8 +82,10 @@ class ModeAccentTest {
                 if (fixed) assertTrue(contrast(scheme.primary, scheme.primaryContainer) >= 4.5f)
             }
             // The bars: the open tab, the idle ones, and the top bar's icons once a box has reached it.
-            assertTrue(contrast(shelf.onLive, shelf.live) >= 4.5f)
+            assertTrue(contrast(shelf.onNavPill, shelf.navPill) >= 4.5f)
             assertTrue(contrast(base.onSurfaceVariant, shelf.navBar) >= 4.5f)
+            // The glass bar at its worst: a white poster behind it.
+            if (fixed) assertTrue(contrast(base.onSurfaceVariant, lerp(Color.White, shelf.navBar, NavGlass)) >= 4.5f)
             for (layer in shelf.layers) assertTrue(contrast(base.onSurface, layer) >= 4.5f)
         }
     }
@@ -90,7 +93,7 @@ class ModeAccentTest {
     @Test fun everyHomeBoxHasItsOwnColour() {
         for ((base, fixed) in listOf(DarkScheme to true, DarkScheme.toAmoled() to true, LightScheme to false)) {
             val shelf = shelfColors(base, reading = false, fixed = fixed)
-            assertEquals(4, (shelf.layers + shelf.stage).toSet().size)
+            assertEquals(5, (shelf.layers + shelf.stage + shelf.gap).toSet().size)
             shelf.layers.zip(shelf.layerCards).forEach { (layer, card) -> assertNotEquals(layer, card) }
         }
     }
