@@ -84,6 +84,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.fuwanime.R
 import com.fuwanime.ui.components.NetImage
 import com.fuwanime.ui.components.ProgressLine
@@ -133,6 +134,11 @@ private val LipLayerHeight = 2.4.dp
 private val StageShape = RoundedCornerShape(40.dp)
 // Its lower edge runs on under the box that covers it.
 private val CoveredStageShape = RoundedCornerShape(topStart = 40.dp, topEnd = 40.dp)
+
+// The box with the title and the buttons hangs from the board, so only its lower corners are round.
+private val HangingShape = RoundedCornerShape(bottomStart = 40.dp, bottomEnd = 40.dp)
+private val HangingMargin = 16.dp
+private val HangingGap = 10.dp
 
 // The hinge side stays tighter than the free side, so a turning case reads as one solid object.
 private val CoverShape = RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = 28.dp, bottomEnd = 28.dp)
@@ -265,13 +271,15 @@ fun ShelfHero(
         }
         ShelfLip()
         val hasNotes = items.any { it.note != null }
-        Crossfade(
-            current,
-            animationSpec = if (reduceMotion) tween(0) else tween(Motion.Short),
-            label = "shelfInfo",
-        ) { shown ->
-            items.getOrNull(shown)?.let { item ->
-                ShelfInfo(item, hasNotes, onOpen = { onOpen(shown) }, onToggleFavorite = { onToggleFavorite(shown) })
+        HangingBox(hangs = underlap > 0.dp) {
+            Crossfade(
+                current,
+                animationSpec = if (reduceMotion) tween(0) else tween(Motion.Short),
+                label = "shelfInfo",
+            ) { shown ->
+                items.getOrNull(shown)?.let { item ->
+                    ShelfInfo(item, hasNotes, onOpen = { onOpen(shown) }, onToggleFavorite = { onToggleFavorite(shown) })
+                }
             }
         }
     }
@@ -283,9 +291,27 @@ private fun currentShelfColors(): ShelfColors = LocalShelfColors.current ?: Mate
 /** The rounded colour block the shelf stands in. */
 @Composable
 private fun ShelfStage(modifier: Modifier = Modifier, underlap: Dp = 0.dp, content: @Composable ColumnScope.() -> Unit) {
+    val shelf = currentShelfColors()
+    val covered = underlap > 0.dp
     Column(
-        modifier.fillMaxWidth().clip(if (underlap > 0.dp) CoveredStageShape else StageShape)
-            .background(currentShelfColors().stage).padding(bottom = 24.dp + underlap),
+        modifier.fillMaxWidth().clip(if (covered) CoveredStageShape else StageShape)
+            .background(if (covered) shelf.gap else shelf.stage)
+            .padding(bottom = if (covered) HangingGap + underlap else 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        content = content,
+    )
+}
+
+/** On Home the text and buttons get a box of their own under the board, with the plain gap around it. */
+@Composable
+private fun HangingBox(hangs: Boolean, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        if (hangs) {
+            Modifier.padding(horizontal = HangingMargin).fillMaxWidth()
+                .background(currentShelfColors().stage, HangingShape).padding(bottom = 14.dp)
+        } else {
+            Modifier.fillMaxWidth()
+        },
         horizontalAlignment = Alignment.CenterHorizontally,
         content = content,
     )
@@ -459,7 +485,7 @@ private fun BoxScope.CoverMarks(item: ShelfItem) {
 @Composable
 private fun ShelfInfo(item: ShelfItem, reserveNote: Boolean, onOpen: () -> Unit, onToggleFavorite: () -> Unit) {
     val shelf = currentShelfColors()
-    val titleStyle = MaterialTheme.typography.titleLarge
+    val titleStyle = MaterialTheme.typography.titleLarge.copy(lineHeight = 25.sp)
     val metaStyle = MaterialTheme.typography.bodySmall
     val noteStyle = MaterialTheme.typography.labelLarge
     // Room for a two-line title is always kept, so the feed below never jumps when the shelf moves on; a shorter
@@ -468,7 +494,7 @@ private fun ShelfInfo(item: ShelfItem, reserveNote: Boolean, onOpen: () -> Unit,
         (titleStyle.lineHeight * 2).toDp() + metaStyle.lineHeight.toDp() + if (reserveNote) noteStyle.lineHeight.toDp() + 4.dp else 0.dp
     }
     Column(
-        Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(top = 14.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Column(
@@ -501,7 +527,7 @@ private fun ShelfInfo(item: ShelfItem, reserveNote: Boolean, onOpen: () -> Unit,
             }
         }
         Row(
-            Modifier.padding(top = 12.dp),
+            Modifier.padding(top = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -555,8 +581,10 @@ fun ShelfHeroSkeleton(modifier: Modifier = Modifier, underlap: Dp = 0.dp) {
             }
         }
         ShelfLip()
-        SkeletonBox(Modifier.padding(top = 34.dp).size(220.dp, 22.dp), CircleShape)
-        SkeletonBox(Modifier.padding(top = 12.dp).size(140.dp, 12.dp), CircleShape)
-        SkeletonBox(Modifier.padding(top = 32.dp).size(176.dp, 48.dp), CircleShape)
+        HangingBox(hangs = underlap > 0.dp) {
+            SkeletonBox(Modifier.padding(top = 26.dp).size(220.dp, 22.dp), CircleShape)
+            SkeletonBox(Modifier.padding(top = 12.dp).size(140.dp, 12.dp), CircleShape)
+            SkeletonBox(Modifier.padding(top = 28.dp).size(176.dp, 48.dp), CircleShape)
+        }
     }
 }
