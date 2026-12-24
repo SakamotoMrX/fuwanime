@@ -36,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -69,11 +70,13 @@ fun ModeTopBar(
     accountSignedIn: Boolean = false,
     onAccount: () -> Unit = {},
     modifier: Modifier = Modifier,
+    /** Turns the bar's own colours into those of what is passing under it; asked on every draw. */
+    tint: (Color) -> Color = { it },
 ) {
     val page = MaterialTheme.colorScheme.surface
     val top = LocalShelfColors.current?.header ?: page
     Surface(
-        modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(top, page))),
+        modifier.fillMaxWidth().drawBehind { drawRect(Brush.verticalGradient(listOf(tint(top), tint(page)))) },
         color = Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
