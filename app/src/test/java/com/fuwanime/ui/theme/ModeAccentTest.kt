@@ -63,6 +63,38 @@ class ModeAccentTest {
         }
     }
 
+    @Test fun textIsReadableInEveryHomeBox() {
+        for ((base, fixed) in listOf(DarkScheme to true, DarkScheme.toAmoled() to true, LightScheme to false)) {
+            val shelf = shelfColors(base, reading = false, fixed = fixed)
+            assertEquals(3, shelf.layers.size)
+            assertEquals(3, shelf.layerCards.size)
+            shelf.layers.indices.forEach { layer ->
+                val scheme = base.layerScheme(shelf, layer)
+                for (surface in listOf(scheme.surface, scheme.surfaceContainerLow)) {
+                    for (text in listOf(scheme.onSurface, scheme.onSurfaceVariant, scheme.primary)) {
+                        assertTrue(contrast(text, surface) >= 4.5f)
+                    }
+                }
+                assertTrue(contrast(scheme.onPrimary, scheme.primary) >= 4.5f)
+                assertTrue(contrast(scheme.onPrimaryContainer, scheme.primaryContainer) >= 4.5f)
+                // What airs next shows its time in the accent on the card that stands out.
+                if (fixed) assertTrue(contrast(scheme.primary, scheme.primaryContainer) >= 4.5f)
+            }
+            // The bars: the open tab, the idle ones, and the top bar's icons once a box has reached it.
+            assertTrue(contrast(shelf.onLive, shelf.live) >= 4.5f)
+            assertTrue(contrast(base.onSurfaceVariant, shelf.navBar) >= 4.5f)
+            for (layer in shelf.layers) assertTrue(contrast(base.onSurface, layer) >= 4.5f)
+        }
+    }
+
+    @Test fun everyHomeBoxHasItsOwnColour() {
+        for ((base, fixed) in listOf(DarkScheme to true, DarkScheme.toAmoled() to true, LightScheme to false)) {
+            val shelf = shelfColors(base, reading = false, fixed = fixed)
+            assertEquals(4, (shelf.layers + shelf.stage).toSet().size)
+            shelf.layers.zip(shelf.layerCards).forEach { (layer, card) -> assertNotEquals(layer, card) }
+        }
+    }
+
     @Test fun darkMangaKeepsThePageAndTurnsTheShelfLightAround() {
         assertNull(modeAccent(reading = true, dark = true))
         val anime = shelfColors(DarkScheme, reading = false, fixed = true)
