@@ -496,6 +496,7 @@ private fun FuwaNavHostBody(
     val density = LocalDensity.current
     var barHeight by remember { mutableStateOf(0.dp) }
     val colors = MaterialTheme.colorScheme
+    val pageEnd = LocalShelfColors.current?.pageEnd ?: colors.background
     val itemColors = NavigationBarItemDefaults.colors(
         selectedIconColor = colors.onPrimary,
         selectedTextColor = colors.onSurface,
@@ -1018,7 +1019,7 @@ private fun FuwaNavHostBody(
                             .fillMaxWidth()
                             .onSizeChanged { barHeight = with(density) { it.height.toDp() } }
                             // Fades the content out under the capsule instead of cutting it off.
-                            .drawBehind { drawRect(Brush.verticalGradient(listOf(Color.Transparent, colors.background.copy(alpha = 0.92f)))) }
+                            .drawBehind { drawRect(Brush.verticalGradient(listOf(Color.Transparent, pageEnd.copy(alpha = 0.92f)))) }
                             .navigationBarsPadding()
                             .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
                     ) {
