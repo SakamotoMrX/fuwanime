@@ -6,6 +6,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialExpressiveTheme
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
@@ -164,6 +165,22 @@ private val AppShapes = Shapes(
 
 /** Feature panels and grouped lists on the Home screens, one step softer than the shape scale. */
 val PanelShape = RoundedCornerShape(32.dp)
+
+/** Black pages for the settings screens in the app's own dark palette; the purple stays on what you press. */
+@Composable
+fun BlackPages(content: @Composable () -> Unit) {
+    if (!LocalMurasaki.current) {
+        content()
+        return
+    }
+    val base = MaterialTheme.colorScheme
+    MaterialTheme(
+        colorScheme = remember(base) { base.toAmoled() },
+        typography = MaterialTheme.typography,
+        shapes = MaterialTheme.shapes,
+        content = content,
+    )
+}
 
 /** Whether the app is currently in dark mode, so content-seeded subtrees (anime colour) can match. */
 val LocalFuwaDark = compositionLocalOf { true }
