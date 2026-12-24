@@ -21,6 +21,8 @@ data class ShelfColors(
     val note: Color,
     /** The board the cases stand on, as layers from top to bottom. */
     val lip: List<Color>,
+    /** The plain strip around the box that hangs from the board on Home. */
+    val gap: Color,
     val spineTop: Color,
     val spineBottom: Color,
     /** How much of the poster's own colour a spine takes on (0..1). */
@@ -61,6 +63,7 @@ private val AnimeShelf = ShelfColors(
     onStageVariant = Color(0xFFE6CFEA),
     note = Color(0xFFB9E0EC),
     lip = Usuyo,
+    gap = Color(0xFF24102E),
     spineTop = Color(0xFF784773),
     spineBottom = Color(0xFF462048),
     spineTint = 0.05f,
@@ -99,6 +102,7 @@ internal fun ColorScheme.shelfColors(): ShelfColors {
         onStageVariant = onSurfaceVariant,
         note = primary,
         lip = listOf(lerp(stage, onBackground, 0.18f)),
+        gap = background,
         spineTop = spine,
         spineBottom = spine,
         spineTint = 0.16f,
@@ -143,6 +147,7 @@ internal fun shelfColors(scheme: ColorScheme, reading: Boolean, fixed: Boolean):
     return shelf.copy(
         header = Color.Black,
         pageEnd = Color.Black,
+        gap = Color.Black,
         layers = listOf(Color(0xFF1C0B21), Color(0xFF0C0410), Color(0xFF0A151E)),
         layerCards = listOf(Color(0xFF2E1535), Color(0xFF1E0E25), Color(0xFF172A39)),
         nextCard = Color(0xFF4A2054),
@@ -158,6 +163,7 @@ internal fun lerp(a: ShelfColors, b: ShelfColors, t: Float) = ShelfColors(
     onStageVariant = lerp(a.onStageVariant, b.onStageVariant, t),
     note = lerp(a.note, b.note, t),
     lip = a.lip.zip(b.lip) { from, to -> lerp(from, to, t) },
+    gap = lerp(a.gap, b.gap, t),
     spineTop = lerp(a.spineTop, b.spineTop, t),
     spineBottom = lerp(a.spineBottom, b.spineBottom, t),
     spineTint = a.spineTint + (b.spineTint - a.spineTint) * t,
