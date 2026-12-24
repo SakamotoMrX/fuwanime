@@ -1,0 +1,692 @@
+name: Re:Zero live check with the fix
+
+# Temporary diagnostic on a test branch: runs the production parsers against the real sites. Never merged.
+on:
+  push:
+    branches: [test/rezero-live-2]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
+        with:
+          gradle-version: "9.3.1"
+
+      - name: Apply the candidate fix
+        run: |
+          cat > "$RUNNER_TEMP/fix.patch" <<'PATCH'
+          diff --git a/app/src/test/java/com/fuwanime/CrossCatalogueTitleTest.kt b/app/src/test/java/com/fuwanime/CrossCatalogueTitleTest.kt
+          index a5ede611..11bd7d7b 100644
+          --- a/app/src/test/java/com/fuwanime/CrossCatalogueTitleTest.kt
+          +++ b/app/src/test/java/com/fuwanime/CrossCatalogueTitleTest.kt
+          @@ -1,6 +1,7 @@
+           package com.fuwanime
+           
+           import com.fuwanime.data.matchKey
+          +import com.fuwanime.data.searchQueries
+           import com.fuwanime.data.searchQuery
+           import org.junit.Assert.assertEquals
+           import org.junit.Assert.assertNotEquals
+          @@ -37,4 +38,12 @@ class CrossCatalogueTitleTest {
+                   assertEquals("Koori no Jouheki", searchQuery("Koori no Jouheki 2nd Season"))
+                   assertEquals("Kaiju No. 8", searchQuery("Kaiju No. 8"))
+               }
+          +
+          +    @Test
+          +    fun searchTriesBothSpellingsAroundAColon() {
+          +        val spellings = setOf("Re:Zero kara Hajimeru Isekai Seikatsu", "Re: Zero kara Hajimeru Isekai Seikatsu")
+          +        assertEquals(spellings, searchQueries("Re: Zero kara Hajimeru Isekai Seikatsu (Episode 1 &#8211; 25) Subtitle Indonesia").toSet())
+          +        assertEquals(spellings, searchQueries("Re:Zero kara Hajimeru Isekai Seikatsu 3rd Season").toSet())
+          +        assertEquals(listOf("Sousou no Frieren"), searchQueries("Sousou no Frieren"))
+          +    }
+           }
+          diff --git a/app/src/test/java/com/fuwanime/StreamLookupTest.kt b/app/src/test/java/com/fuwanime/StreamLookupTest.kt
+          new file mode 100644
+          index 00000000..0e69f061
+          --- /dev/null
+          +++ b/app/src/test/java/com/fuwanime/StreamLookupTest.kt
+          @@ -0,0 +1,186 @@
+          +package com.fuwanime
+          +
+          +import android.app.Application
+          +import com.fuwanime.data.AnimeRepository
+          +import com.fuwanime.data.EpisodeStream
+          +import com.fuwanime.data.LinkCheck
+          +import com.fuwanime.data.SourceError
+          +import com.fuwanime.data.SourceException
+          +import com.fuwanime.data.StreamSource
+          +import com.fuwanime.data.remote.AnimeDto
+          +import com.fuwanime.data.remote.AnimekompiSource
+          +import com.fuwanime.data.remote.ApiResponse
+          +import com.fuwanime.data.remote.EpisodeDto
+          +import com.fuwanime.data.remote.EpisodeListData
+          +import com.fuwanime.data.remote.MovieListData
+          +import com.fuwanime.data.remote.OtakudesuSource
+          +import com.fuwanime.data.remote.ServerDto
+          +import com.fuwanime.data.remote.StreamData
+          +import com.fuwanime.data.withFallback
+          +import java.util.concurrent.CountDownLatch
+          +import java.util.concurrent.TimeUnit
+          +import kotlinx.coroutines.runBlocking
+          +import okhttp3.OkHttpClient
+          +import okhttp3.mockwebserver.Dispatcher
+          +import okhttp3.mockwebserver.MockResponse
+          +import okhttp3.mockwebserver.MockWebServer
+          +import okhttp3.mockwebserver.RecordedRequest
+          +import org.junit.After
+          +import org.junit.Assert.assertEquals
+          +import org.junit.Assert.assertFalse
+          +import org.junit.Assert.assertTrue
+          +import org.junit.Before
+          +import org.junit.Test
+          +import org.junit.runner.RunWith
+          +import org.robolectric.RobolectricTestRunner
+          +import org.robolectric.annotation.Config
+          +
+          +/**
+          + * Re:Zero as the live catalogues answered on 2026-12-24: Otakudesu alone writes the first season "Re: Zero", site search
+          + * compares text literally, and the main catalogue has every season. Pages and links here are invented miniatures.
+          + */
+          +@RunWith(RobolectricTestRunner::class)
+          +@Config(sdk = [35], application = Application::class)
+          +class StreamLookupTest {
+          +    private val server = MockWebServer()
+          +    private lateinit var base: String
+          +    private var respond: (String) -> MockResponse = { MockResponse().setResponseCode(404) }
+          +
+          +    @Before fun setUp() {
+          +        server.dispatcher = object : Dispatcher() {
+          +            override fun dispatch(request: RecordedRequest): MockResponse = respond(request.requestUrl!!.let { it.encodedPath + "?" + it.query.orEmpty() })
+          +        }
+          +        server.start()
+          +        base = server.url("/").toString().trimEnd('/')
+          +    }
+          +
+          +    @After fun tearDown() = server.shutdown()
+          +
+          +    private val otakudesuTitle = "Re: Zero kara Hajimeru Isekai Seikatsu (Episode 1 &#8211; 25) Subtitle Indonesia"
+          +    private val storage = "https://storages.animein.net/rezero-1.mp4"
+          +
+          +    /** Otakudesu with one show whose search only answers the site's own spelling. */
+          +    private fun otakudesu(query: String): MockResponse = when {
+          +        query.startsWith("/?s=") -> MockResponse().setBody(
+          +            if ("Re: Zero" !in query) "" else
+          +                """<ul class="chivsrc"><li style="list-style:none;"><img src="https://img.example.test/a.jpg" /><div class="detpost">""" +
+          +                    """<h2><a href="$base/anime/rezero/">$otakudesuTitle</a></h2><div class="set"><b>Genres</b> : </div>""" +
+          +                    """<div class="set"><b>Status</b> : Completed</div></div></li></ul>""",
+          +        )
+          +        query.startsWith("/anime/rezero/") -> MockResponse().setBody(
+          +            """<div class="episodelist"><div class="monktit"><span class="monktit">Episode List</span></div><ul><li><span>""" +
+          +                """<a href="$base/episode/rezero-episode-1/">Re Zero Episode 1 Subtitle Indonesia</a></span><span class="zeebr">1 Mei,2016</span></li></ul></div>""",
+          +        )
+          +        query.startsWith("/episode/") -> MockResponse().setBody(
+          +            """<h1 class="posttl">Re Zero Episode 1</h1><div class="download"><ul><li><strong>Mp4 720p</strong><a href="$base/dl/1">Pdrain</a></li></ul></div>""",
+          +        )
+          +        query.startsWith("/dl/") -> MockResponse().setResponseCode(302).setHeader("Location", "https://pixeldrain.com/u/rezero1")
+          +        else -> MockResponse().setResponseCode(404)
+          +    }
+          +
+          +    /** The main catalogue with [title]; episode 1 plays from the storage host. */
+          +    private fun mainCatalogue(title: String) = object : FakeAnimeApi() {
+          +        override suspend fun explore(page: Int, sort: String, keyword: String): ApiResponse<MovieListData> {
+          +            super.explore(page, sort, keyword)
+          +            return ApiResponse(data = MovieListData(if (title.contains(keyword)) listOf(AnimeDto(id = "573", title = title)) else emptyList()))
+          +        }
+          +
+          +        override suspend fun episodes(animeId: String, page: Int, search: String, idUser: String, keyClient: String): ApiResponse<EpisodeListData> =
+          +            ApiResponse(data = EpisodeListData(listOf(EpisodeDto(id = "e10", index = "10"), EpisodeDto(id = "e1", index = "1"))))
+          +
+          +        override suspend fun stream(episodeId: String): ApiResponse<StreamData> = ApiResponse(
+          +            data = StreamData(server = if (episodeId == "e1") listOf(ServerDto(link = storage, quality = "1080p", type = "direct")) else emptyList()),
+          +        )
+          +    }
+          +
+          +    private val nothing = Result.failure<EpisodeStream>(SourceException(SourceError.StreamUnavailable, "ak"))
+          +
+          +    private fun url(result: Result<EpisodeStream>) = result.getOrThrow().sources.single().url
+          +
+          +    @Test fun theMainCatalogueIsAskedWhenAScrapedSiteFails() = runBlocking {
+          +        val repo = AnimeRepository(mainCatalogue("Re:Zero kara Hajimeru Isekai Seikatsu 3rd Season"), linkOpens = { true })
+          +        assertEquals(storage, url(repo.withFallback(nothing, "ak:rezero-s3:episode-1", "1") { "Re:Zero kara Hajimeru Isekai Seikatsu Season 3" }))
+          +    }
+          +
+          +    @Test fun theOtakudesuSpellingFindsTheMainCatalogue() = runBlocking {
+          +        val repo = AnimeRepository(mainCatalogue("Re:Zero kara Hajimeru Isekai Seikatsu"), linkOpens = { true })
+          +        assertEquals(storage, url(repo.withFallback(nothing, "od:rezero:rezero-episode-1", "1") { otakudesuTitle }))
+          +    }
+          +
+          +    @Test fun otherCataloguesFindTheOtakudesuSpelling() = runBlocking {
+          +        respond = ::otakudesu
+          +        val repo = AnimeRepository(FakeAnimeApi(), otakudesu = OtakudesuSource(OkHttpClient(), base = { base }), linkOpens = { true })
+          +        assertEquals("https://pixeldrain.com/api/file/rezero1", url(repo.alternateStream("Re:Zero kara Hajimeru Isekai Seikatsu", "1")))
+          +    }
+          +
+          +    @Test fun aCatalogueWhoseLinksAreDeadIsPassedOver() = runBlocking {
+          +        respond = ::otakudesu
+          +        val repo = AnimeRepository(
+          +            mainCatalogue("Re:Zero kara Hajimeru Isekai Seikatsu"),
+          +            otakudesu = OtakudesuSource(OkHttpClient(), base = { base }),
+          +            linkOpens = { "pixeldrain" !in it },
+          +        )
+          +        assertEquals(storage, url(repo.alternateStream("Re:Zero kara Hajimeru Isekai Seikatsu", "1")))
+          +    }
+          +
+          +    @Test fun aStreamWhoseLinksAreAllDeadMovesOn() = runBlocking {
+          +        val dead = Result.success(EpisodeStream(null, listOf("a", "b").map { StreamSource("https://dead.example.test/$it.mp4", "720p", "AK") }))
+          +        val repo = AnimeRepository(mainCatalogue("Re:Zero kara Hajimeru Isekai Seikatsu"), linkOpens = { "dead" !in it })
+          +        assertEquals(storage, url(repo.withFallback(dead, "ak:rezero:episode-1", "1") { "Re:Zero kara Hajimeru Isekai Seikatsu" }))
+          +        val half = Result.success(EpisodeStream(null, dead.getOrThrow().sources + StreamSource("https://cdn.example.test/c.mp4", "360p", "AK")))
+          +        assertEquals(half, repo.withFallback(half, "ak:rezero:episode-1", "1") { error("title is not needed") })
+          +    }
+          +
+          +    @Test fun storageThatOpensPlaysWithoutALookup() = runBlocking {
+          +        val api = mainCatalogue("Re:Zero kara Hajimeru Isekai Seikatsu")
+          +        val repo = AnimeRepository(api, linkOpens = { true })
+          +        assertEquals(storage, url(repo.withFallback(repo.stream("e1"), "e1", "1") { error("title is not needed") }))
+          +        assertTrue(api.calls.isEmpty())
+          +    }
+          +
+          +    @Test fun nothingPlayableKeepsTheFirstError() = runBlocking {
+          +        val repo = AnimeRepository(mainCatalogue("Re:Zero kara Hajimeru Isekai Seikatsu"), linkOpens = { false })
+          +        assertEquals(nothing, repo.withFallback(nothing, "ak:rezero:episode-1", "1") { "Re:Zero kara Hajimeru Isekai Seikatsu" })
+          +    }
+          +
+          +    @Test fun otakudesuTitlesHaveNoHtmlEntities() = runBlocking {
+          +        respond = ::otakudesu
+          +        assertEquals(
+          +            "Re: Zero kara Hajimeru Isekai Seikatsu (Episode 1 – 25)",
+          +            OtakudesuSource(OkHttpClient(), base = { base }).search("Re: Zero").single().title.removeSuffix(" Subtitle Indonesia"),
+          +        )
+          +    }
+          +
+          +    /** Each embed answers only once all three were asked, so asking them in turn would find nothing. */
+          +    @Test fun animekompiAsksItsHostsTogether() = runBlocking {
+          +        val asked = CountDownLatch(3)
+          +        respond = { path ->
+          +            if (path.startsWith("/api/episodes/")) {
+          +                val sources = (1..3).joinToString(",") { """{"kind":"embed","label":"S$it","url":"$base/krakenfiles.com/$it"}""" }
+          +                MockResponse().setBody("""{"episode":{"number":1},"sources":[$sources]}""")
+          +            } else {
+          +                asked.countDown()
+          +                if (!asked.await(4, TimeUnit.SECONDS)) MockResponse().setResponseCode(504)
+          +                else MockResponse().setBody("""<source src="https://cdn.example.test/${path.substringAfterLast('/').substringBefore('?')}.mp4">""")
+          +            }
+          +        }
+          +        val stream = AnimekompiSource(OkHttpClient(), base = { base }).stream("ak:show:episode-1")
+          +        assertEquals(listOf(1, 2, 3).map { "https://cdn.example.test/$it.mp4" }, stream.sources.map { it.url })
+          +    }
+          +
+          +    @Test fun aLinkOpensOnlyWhenItsHostSendsMedia() = runBlocking {
+          +        respond = { path ->
+          +            when {
+          +                path.startsWith("/ok") -> MockResponse().setResponseCode(206).setHeader("Content-Type", "video/mp4").setBody("ab")
+          +                path.startsWith("/page") -> MockResponse().setHeader("Content-Type", "text/html; charset=UTF-8").setBody("<html></html>")
+          +                else -> MockResponse().setResponseCode(403)
+          +            }
+          +        }
+          +        val check = LinkCheck(OkHttpClient()) { null }
+          +        assertTrue(check.opens("$base/ok.mp4"))
+          +        assertEquals("bytes=0-1", server.takeRequest().getHeader("Range"))
+          +        assertFalse(check.opens("$base/page.mp4"))
+          +        assertFalse(check.opens("$base/gone.mp4"))
+          +        assertFalse(check.opens("not a link"))
+          +    }
+          +}
+          diff --git a/core/src/jvmSharedMain/kotlin/com/fuwanime/data/AnimeRepository.kt b/core/src/jvmSharedMain/kotlin/com/fuwanime/data/AnimeRepository.kt
+          index c1e500db..b31edf41 100644
+          --- a/core/src/jvmSharedMain/kotlin/com/fuwanime/data/AnimeRepository.kt
+          +++ b/core/src/jvmSharedMain/kotlin/com/fuwanime/data/AnimeRepository.kt
+          @@ -41,6 +41,12 @@ enum class SortOrder(val apiValue: String) {
+           /** Overall cap for the fallback lookup so a dead mirror cannot hold the player spinner. */
+           private const val ALTERNATE_TIMEOUT_MS = 12_000L
+           
+          +/** Stands for the main catalogue in the fallback lookup: its ids carry no prefix. */
+          +internal const val MAIN_PREFIX = ""
+          +
+          +/** Pages of 30 matches read while looking for one episode number on the main catalogue. */
+          +private const val MAIN_EPISODE_PAGES = 5
+          +
+           class AnimeRepository(
+               private val api: AnimeApiService,
+               private val cachedApi: AnimeApiService = api,
+          @@ -54,6 +60,8 @@ class AnimeRepository(
+               private val mature: suspend () -> Boolean = { false },
+               /** User's catalogue priority for fallback streams and the quality upgrade (see [sourceOrder]). */
+               private val order: suspend () -> List<String> = { DEFAULT_SOURCE_ORDER },
+          +    /** True when a video link answers on this device (see [LinkCheck]); null skips the check and distrusts the legacy storage host. */
+          +    private val linkOpens: (suspend (String) -> Boolean)? = null,
+               scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+           ) {
+               // Flights only (nothing cached afterwards): stream URLs carry expiring tokens.
+          @@ -341,17 +349,58 @@ class AnimeRepository(
+                   }
+               }
+           
+          +    /** Whether at least one link of [stream] opens on this device; the first one alone settles the usual case. */
+          +    internal suspend fun plays(stream: EpisodeStream): Boolean {
+          +        val check = linkOpens ?: return stream.sources.any { !isBlockedStorage(it.url) }
+          +        val first = stream.sources.firstOrNull() ?: return false
+          +        if (check(first.url)) return true
+          +        return coroutineScope { stream.sources.drop(1).map { s -> async { check(s.url) } }.awaitAll() }.any { it }
+          +    }
+          +
+          +    /** [stream] with only the links that open on this device, or null when none does. */
+          +    private suspend fun playable(stream: EpisodeStream): EpisodeStream? {
+          +        val check = linkOpens ?: return stream.takeIf { s -> s.sources.any { !isBlockedStorage(it.url) } }
+          +        val open = coroutineScope { stream.sources.map { s -> async { s.takeIf { check(it.url) } } }.awaitAll().filterNotNull() }
+          +        return if (open.isEmpty()) null else stream.copy(sources = open)
+          +    }
+          +
+          +    /** The same title and episode on the main catalogue, which knows shows the scraped sites spell differently or lost. */
+          +    private suspend fun mainCatalogueStream(title: String, key: String, number: String): EpisodeStream? {
+          +        for (query in searchQueries(title)) {
+          +            val hits = api.explore(page = 0, sort = SortOrder.POPULAR.apiValue, keyword = query).data?.movie.orEmpty()
+          +            for (hit in hits.map { it.toAnime() }.filter { matchKey(it.title) == key }) {
+          +                val episode = mainCatalogueEpisode(hit.id, number) ?: continue
+          +                loadStream(episode.id).getOrNull()?.let { playable(it) }?.let { return it }
+          +            }
+          +        }
+          +        return null
+          +    }
+          +
+          +    /** The server matches numbers as text and lists the newest first, so "1" can sit behind 100, 110 and the rest. */
+          +    private suspend fun mainCatalogueEpisode(animeId: String, number: String): Episode? {
+          +        for (page in 0 until MAIN_EPISODE_PAGES) {
+          +            val list = api.episodes(animeId, page = page, search = number).data?.episode.orEmpty().map { it.toEpisode() }
+          +            list.firstOrNull { episodeKey(it.number) == number }?.let { return it }
+          +            if (list.size < AnimeApiService.EPISODE_PAGE_SIZE) break
+          +        }
+          +        return null
+          +    }
+          +
+               /**
+          -     * Finds the same title and episode on another catalogue when the legacy API's storage host is
+          -     * blocked (storages.animein.net currently answers every media request with a Cloudflare 403).
+          -     * Matching is exact after normalising case/punctuation, so it never silently plays a different show.
+          +     * Finds the same title and episode on another catalogue when the one being watched has nothing that plays.
+          +     * The main catalogue is asked too, after the user's own order. Matching is exact after normalising
+          +     * case/punctuation, so it never silently plays a different show.
+                */
+               suspend fun alternateStream(title: String, episodeNumber: String, skipPrefix: String? = null): Result<EpisodeStream> = io {
+                   val key = matchKey(title)
+                   val number = episodeNumber.trim().substringBefore('.').trim()
+                   if (key.isBlank() || number.isBlank()) throw IOException("No alternate source")
+                   // One branch per catalogue, run in parallel; the user's source order decides priority however fast the others answer (#135).
+          -        val branches = catalogueBranches(title, key, number).filter { it.first != skipPrefix }.map { it.second }
+          +        val scraped = catalogueBranches(title, key, number).map { (prefix, lookup) ->
+          +            Pair(prefix, suspend { lookup(::playable) })
+          +        }
+          +        val main = Pair(MAIN_PREFIX, suspend { mainCatalogueStream(title, key, number) })
+          +        val branches = (scraped + main).filter { it.first != skipPrefix }.map { it.second }
+                   firstByPriority(ALTERNATE_TIMEOUT_MS, *branches.toTypedArray())?.let { return@io it }
+                   throw IOException("No alternate source")
+               }
+          @@ -365,7 +414,7 @@ class AnimeRepository(
+                   val branches = catalogueBranches(title, key, number).filter { it.first != skipPrefix }.map { it.second }
+                   // Detached scope: a branch stuck in a blocking call ignores cancellation, so it must not hold the timeout.
+                   val scope = CoroutineScope(currentCoroutineContext().minusKey(Job) + SupervisorJob())
+          -        val jobs = branches.map { b -> scope.async { runCatching { b() }.getOrNull() } }
+          +        val jobs = branches.map { b -> scope.async { runCatching { b { it } }.getOrNull() } }
+                   try {
+                       withTimeoutOrNull(ALTERNATE_TIMEOUT_MS) { jobs.awaitAll() }
+                       jobs.filter { it.isCompleted && !it.isCancelled }.flatMap { it.getCompleted()?.sources.orEmpty() }
+          @@ -373,25 +422,34 @@ class AnimeRepository(
+                   } finally { scope.cancel() }
+               }
+           
+          -    /** One lookup per enabled catalogue as (episode id prefix, lookup), in the user's source order. */
+          -    private suspend fun catalogueBranches(title: String, key: String, number: String): List<Pair<String, suspend () -> EpisodeStream?>> {
+          +    /**
+          +     * One lookup per enabled catalogue as (episode id prefix, lookup), in the user's source order. The lookup takes a
+          +     * filter that may drop links or refuse a stream; a refused one moves on to the next hit.
+          +     */
+          +    private suspend fun catalogueBranches(title: String, key: String, number: String): List<Pair<String, CatalogueLookup>> {
+                   suspend fun branch(
+                       search: suspend (String) -> List<Anime>,
+                       episodes: suspend (String) -> List<Episode>,
+                       stream: suspend (String) -> EpisodeStream?,
+          +            accept: suspend (EpisodeStream) -> EpisodeStream?,
+                   ): EpisodeStream? {
+          -            for (candidate in runCatching { search(searchQuery(title)) }.getOrDefault(emptyList()).filter { matchKey(it.title) == key }) {
+          -                val episode = runCatching { episodes(candidate.id) }.getOrDefault(emptyList())
+          -                    .firstOrNull { episodeKey(it.number) == number } ?: continue
+          -                val s = runCatching { stream(episode.id) }.getOrNull()
+          -                if (s != null && s.sources.isNotEmpty()) return s
+          +            val seen = HashSet<String>()
+          +            for (query in searchQueries(title)) {
+          +                // A site that does not answer will not answer another spelling either.
+          +                val hits = runCatching { search(query) }.getOrNull() ?: return null
+          +                for (candidate in hits.filter { matchKey(it.title) == key && seen.add(it.id) }) {
+          +                    val episode = runCatching { episodes(candidate.id) }.getOrDefault(emptyList())
+          +                        .firstOrNull { episodeKey(it.number) == number } ?: continue
+          +                    val s = runCatching { stream(episode.id) }.getOrNull()
+          +                    if (s != null && s.sources.isNotEmpty()) accept(s)?.let { return it }
+          +                }
+                       }
+                       return null
+                   }
+          -        return listOfNotNull<Pair<String, suspend () -> EpisodeStream?>>(
+          -            otakudesu?.takeIf { enabled("od") }?.let { od -> "od:" to { branch(od::search, od::episodes, od::stream) } },
+          -            kuramanime?.takeIf { enabled("kr") }?.let { kr -> "kr:" to { branch(kr::search, kr::episodes, kr::stream) } },
+          -            animekompi?.takeIf { enabled("ak") }?.let { ak -> "ak:" to { branch(ak::search, ak::episodes, ak::stream) } },
+          +        return listOfNotNull<Pair<String, CatalogueLookup>>(
+          +            otakudesu?.takeIf { enabled("od") }?.let { od -> "od:" to { accept -> branch(od::search, od::episodes, od::stream, accept) } },
+          +            kuramanime?.takeIf { enabled("kr") }?.let { kr -> "kr:" to { accept -> branch(kr::search, kr::episodes, kr::stream, accept) } },
+          +            animekompi?.takeIf { enabled("ak") }?.let { ak -> "ak:" to { accept -> branch(ak::search, ak::episodes, ak::stream, accept) } },
+                   ).byOrder(order())
+               }
+           
+          @@ -517,6 +575,9 @@ class AnimeRepository(
+               }
+           }
+           
+          +/** Finds an episode on one catalogue; the argument filters or refuses the stream it found. */
+          +private typealias CatalogueLookup = suspend (suspend (EpisodeStream) -> EpisodeStream?) -> EpisodeStream?
+          +
+           private val ROMAN_SEASON = mapOf("ii" to 2, "iii" to 3, "iv" to 4, "v" to 5, "vi" to 6)
+           private val SEASON_PATTERNS = listOf(
+               Regex("""\s+season\s+(\d+)$""", RegexOption.IGNORE_CASE),
+          @@ -550,3 +611,12 @@ fun matchKey(title: String): String {
+           
+           /** What to type into another catalogue's search: the base name, since site search misses "II" or "2nd Season". */
+           fun searchQuery(title: String): String = splitSeason(title).first
+          +
+          +/**
+          + * [searchQuery] plus its spellings around a colon. Site search compares text literally and the catalogues disagree:
+          + * Otakudesu lists the first season as "Re: Zero", every other one and Animekompi as "Re:Zero".
+          + */
+          +fun searchQueries(title: String): List<String> {
+          +    val query = searchQuery(title)
+          +    return listOf(query, query.replace(Regex(""":\s+"""), ":"), query.replace(Regex(""":(?=\S)"""), ": ")).distinct()
+          +}
+          diff --git a/core/src/jvmSharedMain/kotlin/com/fuwanime/data/AnimeStack.kt b/core/src/jvmSharedMain/kotlin/com/fuwanime/data/AnimeStack.kt
+          index 7e177aee..160811e0 100644
+          --- a/core/src/jvmSharedMain/kotlin/com/fuwanime/data/AnimeStack.kt
+          +++ b/core/src/jvmSharedMain/kotlin/com/fuwanime/data/AnimeStack.kt
+          @@ -36,5 +36,6 @@ class AnimeStack(
+                   enabled = enabled,
+                   mature = { !hideMature() },
+                   order = order,
+          +        linkOpens = LinkCheck(httpClient, akBase)::opens,
+               )
+           }
+          diff --git a/core/src/jvmSharedMain/kotlin/com/fuwanime/data/LinkCheck.kt b/core/src/jvmSharedMain/kotlin/com/fuwanime/data/LinkCheck.kt
+          new file mode 100644
+          index 00000000..d941154c
+          --- /dev/null
+          +++ b/core/src/jvmSharedMain/kotlin/com/fuwanime/data/LinkCheck.kt
+          @@ -0,0 +1,33 @@
+          +package com.fuwanime.data
+          +
+          +import com.fuwanime.data.remote.AnimeApiService
+          +import kotlinx.coroutines.Dispatchers
+          +import kotlinx.coroutines.withContext
+          +import okhttp3.OkHttpClient
+          +import okhttp3.Request
+          +import java.util.concurrent.TimeUnit
+          +
+          +/**
+          + * Asks a video link for its first two bytes with the headers the player sends. Catalogues keep listing files that were
+          + * deleted or that refuse this device, so a link counts as playable only when its host really answers with media.
+          + */
+          +class LinkCheck(client: OkHttpClient, private val akBase: () -> String?) {
+          +    // The app's interceptors add JSON headers that a video host must not see.
+          +    private val client = client.newBuilder().apply { interceptors().clear() }.callTimeout(TIMEOUT_S, TimeUnit.SECONDS).build()
+          +
+          +    suspend fun opens(url: String): Boolean = withContext(Dispatchers.IO) {
+          +        runCatching {
+          +            val request = Request.Builder().url(url).header("Range", "bytes=0-1").build()
+          +            val headers = streamHeaders(request.url, AnimeApiService.USER_AGENT, akBase())
+          +            val withHeaders = request.newBuilder().apply { headers.forEach { (k, v) -> header(k, v) } }.build()
+          +            client.newCall(withHeaders).execute().use { r ->
+          +                val type = r.header("Content-Type").orEmpty().lowercase()
+          +                r.isSuccessful && "text/html" !in type && "application/json" !in type
+          +            }
+          +        }.getOrDefault(false)
+          +    }
+          +
+          +    private companion object {
+          +        const val TIMEOUT_S = 5L
+          +    }
+          +}
+          diff --git a/core/src/jvmSharedMain/kotlin/com/fuwanime/data/StreamFallback.kt b/core/src/jvmSharedMain/kotlin/com/fuwanime/data/StreamFallback.kt
+          index 22fef02d..7b7e9b84 100644
+          --- a/core/src/jvmSharedMain/kotlin/com/fuwanime/data/StreamFallback.kt
+          +++ b/core/src/jvmSharedMain/kotlin/com/fuwanime/data/StreamFallback.kt
+          @@ -3,16 +3,18 @@ package com.fuwanime.data
+           import com.fuwanime.data.remote.AK_PREFIX
+           import com.fuwanime.data.remote.KR_PREFIX
+           import com.fuwanime.data.remote.OD_PREFIX
+          +import com.fuwanime.data.remote.RJD_PREFIX
+           import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+           
+          -/** Legacy API files are served from a host that challenges every request with a Cloudflare 403. */
+          -private fun isBlockedStorage(url: String): Boolean =
+          +/** Legacy API files sit on a host that at times answers every request with a Cloudflare 403, so they are checked before use. */
+          +internal fun isBlockedStorage(url: String): Boolean =
+               url.toHttpUrlOrNull()?.host?.let { it == "animein.net" || it.endsWith(".animein.net") } == true
+           
+           /**
+            * The stream to play for an episode: [primary] (the answer of its own catalogue) when it has something playable,
+          - * otherwise the same title and episode from another catalogue. A failed, empty and storage-blocked answer all count
+          - * as "nothing playable". When no other catalogue has it either, [primary] comes back so its own error is shown.
+          + * otherwise the same title and episode from another catalogue. A failed answer, an empty one and one whose links are
+          + * all dead on this device count as "nothing playable". When no other catalogue has it either, [primary] comes back so
+          + * its own error is shown.
+            */
+           suspend fun AnimeRepository.withFallback(
+               primary: Result<EpisodeStream>,
+          @@ -20,10 +22,9 @@ suspend fun AnimeRepository.withFallback(
+               episodeNumber: String,
+               title: suspend () -> String,
+           ): Result<EpisodeStream> {
+          -    val sources = primary.getOrNull()?.sources.orEmpty()
+          -    if (sources.any { !isBlockedStorage(it.url) }) return primary
+          +    if (primary.getOrNull()?.let { plays(it) } == true) return primary
+               val number = episodeNumber.ifBlank { primary.getOrNull()?.episode?.number.orEmpty() }
+               // The catalogue that just came up empty is skipped: asking it again would only hold the spinner.
+          -    val own = listOf(OD_PREFIX, KR_PREFIX, AK_PREFIX).firstOrNull { episodeId.startsWith(it) }
+          +    val own = listOf(OD_PREFIX, KR_PREFIX, AK_PREFIX, RJD_PREFIX).firstOrNull { episodeId.startsWith(it) } ?: MAIN_PREFIX
+               return alternateStream(title(), number, skipPrefix = own).takeIf { it.isSuccess } ?: primary
+           }
+          diff --git a/core/src/jvmSharedMain/kotlin/com/fuwanime/data/remote/AnimekompiSource.kt b/core/src/jvmSharedMain/kotlin/com/fuwanime/data/remote/AnimekompiSource.kt
+          index 7d35148c..893b2dde 100644
+          --- a/core/src/jvmSharedMain/kotlin/com/fuwanime/data/remote/AnimekompiSource.kt
+          +++ b/core/src/jvmSharedMain/kotlin/com/fuwanime/data/remote/AnimekompiSource.kt
+          @@ -6,6 +6,9 @@ import com.fuwanime.data.EpisodeStream
+           import com.fuwanime.data.StreamSource
+           import com.fuwanime.data.remote.hosts.VideoHosts
+           import kotlinx.coroutines.Dispatchers
+          +import kotlinx.coroutines.async
+          +import kotlinx.coroutines.awaitAll
+          +import kotlinx.coroutines.coroutineScope
+           import kotlinx.coroutines.withContext
+           import okhttp3.OkHttpClient
+           import okhttp3.Request
+          @@ -16,6 +19,7 @@ import java.net.URLEncoder
+           import java.text.SimpleDateFormat
+           import java.util.Locale
+           import java.util.TimeZone
+          +import java.util.concurrent.TimeUnit
+           
+           const val AK_PREFIX = "ak:"
+           
+          @@ -86,6 +90,9 @@ class AnimekompiSource(
+               private val base: () -> String = { BASE },
+           ) {
+           
+          +    /** Third-party player pages get a short limit, since many are gone for good and never answer. */
+          +    private val embedClient = client.newBuilder().callTimeout(EMBED_TIMEOUT_S, TimeUnit.SECONDS).build()
+          +
+               /** The host requests go to right now (override or compiled); referer/origin for stream and download requests. */
+               val currentBase: String get() = base()
+           
+          @@ -220,25 +227,12 @@ class AnimekompiSource(
+                   // Pixeldrain/Filedon/Krakenfiles go through VideoHosts and Blogger pages are scraped
+                   // for their googlevideo mp4 formats. Other embeds are tried by VideoHosts and
+                   // dropped when they do not reveal a direct stream, instead of failing in ExoPlayer.
+          -        val sources = ArrayList<StreamSource>()
+          +        // Asked all at once: old episodes list hosts that no longer exist, and waiting for each in turn held the player for half a minute.
+                   val srcs = json.optJSONArray("sources").orEmpty()
+          -        for (i in 0 until srcs.length()) {
+          -            val s = srcs.optJSONObject(i) ?: continue
+          -            val rawUrl = s.firstStr("url", "src", "file", "link")
+          -            if (rawUrl.isBlank()) continue
+          -            val url = absolute(rawUrl)
+          -            if (url.isBlank()) continue
+          -            val label = s.firstStr("label", "name", "server").ifBlank { "Server ${i + 1}" }
+          -            when {
+          -                isDirect(s.str("kind"), url) -> sources += StreamSource(
+          -                    url = url,
+          -                    quality = qualityLabel(s.firstStr("quality", "resolution", "height"), label, url),
+          -                    server = "AK $label",
+          -                )
+          -                isBloggerVideo(url) -> sources += resolveBlogger(url, label)
+          -                // Pixeldrain, Filedon, Krakenfiles and packed-JS players (vidhide...): shared resolvers; empty when unresolvable.
+          -                else -> sources += VideoHosts.resolve(url, "AK $label", ::fetchText)
+          -            }
+          +        val sources = coroutineScope {
+          +            (0 until srcs.length()).mapNotNull { srcs.optJSONObject(it)?.let { s -> it to s } }
+          +                .map { (i, s) -> async(Dispatchers.IO) { resolveSource(s, i) } }
+          +                .awaitAll().flatten()
+                   }
+                   val ordered = sources.sortedByDescending { it.height }
+                   val episode = Episode(
+          @@ -253,6 +247,24 @@ class AnimekompiSource(
+                   return EpisodeStream(episode, ordered.distinctBy { it.url })
+               }
+           
+          +    private fun resolveSource(s: JSONObject, index: Int): List<StreamSource> {
+          +        val url = absolute(s.firstStr("url", "src", "file", "link"))
+          +        if (url.isBlank()) return emptyList()
+          +        val label = s.firstStr("label", "name", "server").ifBlank { "Server ${index + 1}" }
+          +        return when {
+          +            isDirect(s.str("kind"), url) -> listOf(
+          +                StreamSource(
+          +                    url = url,
+          +                    quality = qualityLabel(s.firstStr("quality", "resolution", "height"), label, url),
+          +                    server = "AK $label",
+          +                ),
+          +            )
+          +            isBloggerVideo(url) -> resolveBlogger(url, label)
+          +            // Pixeldrain, Filedon, Krakenfiles and packed-JS players (vidhide...): shared resolvers; empty when unresolvable.
+          +            else -> VideoHosts.resolve(url, "AK $label", ::fetchText)
+          +        }
+          +    }
+          +
+               // --- Parsing helpers ---
+           
+               /**
+          @@ -346,7 +358,7 @@ class AnimekompiSource(
+                       .header("User-Agent", UA)
+                       .header("Referer", base() + "/")
+                       .build()
+          -        client.newCall(req).execute().use { r ->
+          +        embedClient.newCall(req).execute().use { r ->
+                       if (!r.isSuccessful) null else r.body?.string()
+                   }
+               }.getOrNull()
+          @@ -389,6 +401,7 @@ class AnimekompiSource(
+           
+               companion object {
+                   const val BASE = "https://v11.animekompi.sbs"
+          +        private const val EMBED_TIMEOUT_S = 6L
+                   private val DIRECT_EXTENSIONS = listOf(".mp4", ".m3u8", ".webm", ".mkv", ".mpd")
+                   const val UA = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
+               }
+          diff --git a/core/src/jvmSharedMain/kotlin/com/fuwanime/data/remote/OtakudesuSource.kt b/core/src/jvmSharedMain/kotlin/com/fuwanime/data/remote/OtakudesuSource.kt
+          index 7252be41..1764165c 100644
+          --- a/core/src/jvmSharedMain/kotlin/com/fuwanime/data/remote/OtakudesuSource.kt
+          +++ b/core/src/jvmSharedMain/kotlin/com/fuwanime/data/remote/OtakudesuSource.kt
+          @@ -223,7 +223,10 @@ object OtakudesuParse {
+           
+               fun hasNext(html: String): Boolean = core.odHasNext(html)
+           
+          -    private fun toAnime(c: OdCard) = Anime(id = c.id, title = c.title, poster = c.poster, cover = c.poster, status = c.status, genres = c.genres)
+          +    /** WordPress prints dashes and quotes as numbers ("&#8211;"), which the core readers pass through. */
+          +    private fun plainTitle(title: String): String = title.replace(Regex("&#(\\d{2,4});")) { it.groupValues[1].toInt().toChar().toString() }
+          +
+          +    private fun toAnime(c: OdCard) = Anime(id = c.id, title = plainTitle(c.title), poster = c.poster, cover = c.poster, status = c.status, genres = c.genres)
+           
+               /** Ongoing/complete listing cards (`div.detpost`); [status] comes from the listing, cards do not carry it. */
+               fun cards(html: String, status: String): List<Anime> = core.odCards(html, status).map(::toAnime)
+          @@ -233,7 +236,7 @@ object OtakudesuParse {
+           
+               fun detail(html: String, slug: String): Anime = core.odDetail(html, slug).let {
+                   Anime(
+          -            id = OtakudesuId.anime(slug), title = it.title, synopsis = it.synopsis, alternativeTitles = it.alternativeTitles,
+          +            id = OtakudesuId.anime(slug), title = plainTitle(it.title), synopsis = it.synopsis, alternativeTitles = it.alternativeTitles,
+                       poster = it.poster, cover = it.poster, type = it.type, year = it.year, status = it.status, studio = it.studio, genres = it.genres,
+                   )
+               }
+          PATCH
+          git apply --stat --apply "$RUNNER_TEMP/fix.patch"
+          cat > core/src/desktopTest/kotlin/com/fuwanime/ReZeroLiveTest.kt <<'KOTLIN'
+          package com.fuwanime
+          
+          import com.fuwanime.data.*
+          import com.fuwanime.data.remote.*
+          import java.util.concurrent.TimeUnit
+          import kotlinx.coroutines.runBlocking
+          import okhttp3.OkHttpClient
+          import org.junit.Test
+          
+          /** Diagnostic only: opens Re:Zero the way the player does, against the real sites. */
+          class ReZeroLiveTest {
+              private val client = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(25, TimeUnit.SECONDS).build()
+              private val stack = AnimeStack(client, client, null, { true }, { DEFAULT_SOURCE_ORDER }, { _, c -> { c } }, { true })
+              private val check = LinkCheck(client) { AnimekompiSource.BASE }
+          
+              @Test fun live() = runBlocking {
+                  val repo = stack.repository
+                  val rz = "Re:Zero kara Hajimeru Isekai Seikatsu"
+                  val cases = listOf(
+                      Triple("od:re-hajimeru-isekai-zero-sub-indo:rz-episode-1-sub-indo", "1", "Re: Zero kara Hajimeru Isekai Seikatsu (Episode 1 &#8211; 25) Subtitle Indonesia"),
+                      Triple("ak:rezero-kara-hajimeru-isekai-seikatsu-sub-indo:nonton-rezero-kara-hajimeru-isekai-seikatsu-episode-1", "1", rz),
+                      Triple("ak:rezero-kara-hajimeru-isekai-seikatsu-s2-sub-indo:nonton-rezero-kara-hajimeru-isekai-seikatsu-season-2-episode-1", "1", "$rz Season 2"),
+                      Triple("ak:rezero-kara-hajimeru-isekai-seikatsu-s3:nonton-rezero-kara-hajimeru-isekai-seikatsu-season-3-episode-1", "1", "$rz Season 3"),
+                      Triple("ak:rezero-kara-hajimeru-isekai-seikatsu-4th-season:rezero-kara-hajimeru-isekai-seikatsu-4th-season-episode-01-subtitle-indonesi", "1", "$rz 4th Season"),
+                      Triple("9729", "1", rz), Triple("48902", "1", "$rz 2nd Season"), Triple("295970", "1", "$rz 3rd Season"), Triple("315112", "1", "$rz 4th Season"),
+                      Triple("ak:sousou-no-frieren-sub-indo:nonton-sousou-no-frieren-episode-1-sub-indo", "1", "Sousou no Frieren"),
+                  )
+                  for ((id, number, title) in cases) {
+                      val t0 = System.currentTimeMillis()
+                      val primary = repo.stream(id)
+                      val t1 = System.currentTimeMillis()
+                      val result = repo.withFallback(primary, id, number) { title }
+                      val t2 = System.currentTimeMillis()
+                      val links = result.getOrNull()?.sources.orEmpty().map { it.server + " " + it.quality + " opens=" + check.opens(it.url) }
+                      println("DIAG ${id.take(60)} own=${primary.fold({ it.sources.size.toString() + " links" }, { it.toString() })} ${t1 - t0}ms, lookup ${t2 - t1}ms -> ${result.exceptionOrNull() ?: links}")
+                  }
+                  // Other episodes, not only the first.
+                  for ((title, number) in listOf(rz to "25", "$rz Season 2" to "13", "$rz Season 3" to "16", "$rz Season 4" to "10")) {
+                      val r = repo.alternateStream(title, number)
+                      println("DIAG alternate '$title' ep $number -> ${r.fold({ s -> s.sources.map { it.server + " " + it.quality } }, { it.toString() })}")
+                  }
+              }
+          }
+          KOTLIN
+
+      - name: Open Re:Zero like the player does
+        run: |
+          gradle :core:desktopTest -PskipRust=true --tests '*ReZeroLiveTest' || true
+          grep -h "DIAG" core/build/test-results/desktopTest/*.xml | sed 's/<system-out><!\[CDATA\[//' | tee diag.txt
+          { echo '```'; cat diag.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Unit tests around the change
+        run: >-
+          gradle testDebugUnitTest -PskipRust=true --tests '*StreamLookupTest' --tests '*StreamFallbackTest'
+          --tests '*CrossCatalogueTitleTest' --tests '*AnimekompiSourceTest' --tests '*OtakudesuSourceTest' --tests '*AnimeHostOverrideTest'
