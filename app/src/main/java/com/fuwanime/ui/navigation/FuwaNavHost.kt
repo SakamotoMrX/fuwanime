@@ -5,8 +5,11 @@ import androidx.compose.animation.core.animateFloatAsState
 import com.fuwanime.data.local.AppSettings
 import com.fuwanime.ui.home.HomeLayerTracker
 import com.fuwanime.ui.home.LocalHomeLayerTracker
+import com.fuwanime.ui.theme.BlackPages
 import com.fuwanime.ui.theme.LocalFuwaDark
+import com.fuwanime.ui.theme.LocalMurasaki
 import com.fuwanime.ui.theme.LocalShelfColors
+import com.fuwanime.ui.theme.NavGlass
 import com.fuwanime.ui.theme.lerp
 import com.fuwanime.ui.theme.modeAccent
 import com.fuwanime.ui.theme.shelfColors
@@ -45,7 +48,11 @@ import com.fuwanime.ui.components.IncognitoBadge
 import com.fuwanime.ui.profile.ProfileSheet
 import androidx.compose.animation.expandHorizontally
 import com.fuwanime.ui.components.frostedStyle
+import com.fuwanime.ui.components.LocalBlurEnabled
 import com.fuwanime.ui.components.LocalNavBarPadding
+import com.fuwanime.ui.components.tintedGlass
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -500,8 +507,12 @@ private fun FuwaNavHostBody(
     val colors = MaterialTheme.colorScheme
     val shelf = LocalShelfColors.current
     val pageEnd = shelf?.pageEnd ?: colors.background
-    val live = shelf?.live ?: colors.primary
-    val onLive = shelf?.onLive ?: colors.onPrimary
+    val navBar = shelf?.navBar ?: colors.surfaceContainer
+    val navPill = shelf?.navPill ?: colors.primary
+    val onNavPill = shelf?.onNavPill ?: colors.onPrimary
+    // The purple bar is glass over the tab behind it; where blur is off it is the same purple, solid.
+    val navHaze = remember { HazeState() }
+    val navGlass = !rail && LocalMurasaki.current && LocalBlurEnabled.current
     // On anime Home both bars take the colour of the box passing them; the other tabs keep their own.
     val homeLayers = remember { HomeLayerTracker() }
     val layerColors = shelf?.layers.orEmpty()
@@ -512,16 +523,16 @@ private fun FuwaNavHostBody(
         label = "homeLayers",
     )
     val itemColors = NavigationBarItemDefaults.colors(
-        selectedIconColor = onLive,
+        selectedIconColor = onNavPill,
         selectedTextColor = colors.onSurface,
-        indicatorColor = live,
+        indicatorColor = navPill,
         unselectedIconColor = NavInactive,
         unselectedTextColor = NavInactive,
     )
     val railColors = NavigationRailItemDefaults.colors(
-        selectedIconColor = onLive,
+        selectedIconColor = onNavPill,
         selectedTextColor = colors.onSurface,
-        indicatorColor = live,
+        indicatorColor = navPill,
         unselectedIconColor = NavInactive,
         unselectedTextColor = NavInactive,
     )
@@ -573,7 +584,9 @@ private fun FuwaNavHostBody(
             // The bar already pads the status bar, so tab screens below it must not pad it again.
             Box(
                 Modifier.weight(1f).fillMaxWidth()
-                    .then(if (currentTab != null) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier),
+                    .then(if (currentTab != null) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)
+                    // Only while the bar is up, so the player is never drawn into it.
+                    .then(if (navGlass && currentTab != null) Modifier.hazeSource(navHaze) else Modifier),
             ) {
             SharedTransitionLayout {
                 CompositionLocalProvider(LocalSharedScope provides this, LocalReduceMotion provides reduceMotion) {
@@ -837,7 +850,7 @@ private fun FuwaNavHostBody(
                         }
                         composable(Routes.STATS) { Scoped { StatsRoute(onBack = { nav.popBackStack() }, onExplore = { nav.navigateTab(Routes.explore()) }) } }
                         composable(Routes.SETTINGS) {
-                            Scoped {
+                            Scoped { BlackPages {
                                 SettingsRoute(
                                     onBack = { nav.popBackStack() },
                                     onOpenLegal = { type -> nav.navigate(Routes.legal(type)) },
@@ -848,10 +861,10 @@ private fun FuwaNavHostBody(
                                     onQrReceive = { nav.navigate(Routes.QR_SCAN) },
                                     onOpenLeaderboard = { nav.navigate(Routes.LEADERBOARD) },
                                 )
-                            }
+                            } }
                         }
-                        composable(Routes.STORAGE) { Scoped { StorageRoute(onBack = { nav.popBackStack() }) } }
-                        composable(Routes.SOURCE_STATUS) { Scoped { SourceStatusRoute(onBack = { nav.popBackStack() }) } }
+                        composable(Routes.STORAGE) { Scoped { BlackPages { StorageRoute(onBack = { nav.popBackStack() }) } } }
+                        composable(Routes.SOURCE_STATUS) { Scoped { BlackPages { SourceStatusRoute(onBack = { nav.popBackStack() }) } } }
                         composable(Routes.QR_EXPORT) { Scoped { QrExportRoute(onBack = { nav.popBackStack() }) } }
                         composable(Routes.QR_SCAN) { Scoped { QrScanRoute(onBack = { nav.popBackStack() }) } }
                         composable(Routes.PROFILE) {
@@ -1045,8 +1058,10 @@ private fun FuwaNavHostBody(
                             modifier = Modifier
                                 .shadow(12.dp, NavCapsule)
                                 .clip(NavCapsule)
+                                .background(navBar)
+                                .then(if (navGlass) Modifier.tintedGlass(navHaze, navBar, NavGlass) else Modifier)
                                 .border(1.dp, colors.outlineVariant.copy(alpha = 0.6f), NavCapsule),
-                            containerColor = shelf?.navBar ?: colors.surfaceContainer,
+                            containerColor = Color.Transparent,
                             // Keeps the first and last tab off the capsule's round ends.
                             windowInsets = WindowInsets(left = 6.dp, right = 6.dp),
                         ) {
