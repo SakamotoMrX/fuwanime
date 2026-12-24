@@ -37,12 +37,17 @@ data class ShelfColors(
     val layerCards: List<Color>,
     /** The one card in a box that stands out, e.g. what airs next. */
     val nextCard: Color,
-    /** What is live or active: air times, links and the open tab. */
+    /** What is live: air times and links. */
     val live: Color,
     val onLive: Color,
-    /** The floating bottom bar. */
+    /** The floating bottom bar, which also tints the glass it is made of, and the open tab on it. */
     val navBar: Color,
+    val navPill: Color,
+    val onNavPill: Color,
 )
+
+/** How much of [ShelfColors.navBar] the frosted bar keeps; its labels stay readable even over a white poster. */
+internal const val NavGlass = 0.76f
 
 /** Purple fading to a bluish white in five layers, like the sleeve edges of the murasaki no usuyo robe set. */
 private val Usuyo = listOf(Color(0xFFE3F1F6), Color(0xFFE5C6E8), Color(0xFFC797CC), Color(0xFFA468A8), Color(0xFF8A4A86))
@@ -69,7 +74,9 @@ private val AnimeShelf = ShelfColors(
     nextCard = Color(0xFF6A3873),
     live = Color(0xFFB9E0EC),
     onLive = Color(0xFF172A35),
-    navBar = Color(0xFF24102E),
+    navBar = Color(0xFF3F1B49),
+    navPill = Color(0xFF96508F),
+    onNavPill = Color(0xFFFDF4FF),
 )
 
 /** Manga turns the light around: bright at the top, deep on the board. */
@@ -106,6 +113,8 @@ internal fun ColorScheme.shelfColors(): ShelfColors {
         live = primary,
         onLive = onPrimary,
         navBar = surfaceContainer,
+        navPill = primary,
+        onNavPill = onPrimary,
     )
 }
 
@@ -137,7 +146,7 @@ internal fun shelfColors(scheme: ColorScheme, reading: Boolean, fixed: Boolean):
         layers = listOf(Color(0xFF1C0B21), Color(0xFF0C0410), Color(0xFF0A151E)),
         layerCards = listOf(Color(0xFF2E1535), Color(0xFF1E0E25), Color(0xFF172A39)),
         nextCard = Color(0xFF4A2054),
-        navBar = scheme.surfaceContainer,
+        navBar = Color(0xFF1E0E25),
     )
 }
 
@@ -163,6 +172,8 @@ internal fun lerp(a: ShelfColors, b: ShelfColors, t: Float) = ShelfColors(
     live = lerp(a.live, b.live, t),
     onLive = lerp(a.onLive, b.onLive, t),
     navBar = lerp(a.navBar, b.navBar, t),
+    navPill = lerp(a.navPill, b.navPill, t),
+    onNavPill = lerp(a.onNavPill, b.onNavPill, t),
 )
 
 /** Null outside the app's navigation; the shelf then takes its colours from the current scheme. */
