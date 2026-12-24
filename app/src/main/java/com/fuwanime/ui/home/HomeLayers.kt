@@ -122,7 +122,7 @@ internal fun Modifier.homeLayerBackdrop(list: LazyListState): Modifier {
     val page = MaterialTheme.colorScheme.background
     return drawBehind {
         val hero = list.firstVisibleItemIndex == 0
-        drawRect(if (hero) page else lerp(shelf.stage, shelf.layers[LAYER_LATEST], MAX_DIM))
+        drawRect(if (hero) page else lerp(shelf.gap, shelf.layers[LAYER_LATEST], MAX_DIM))
         val last = list.layoutInfo.visibleItemsInfo.lastOrNull() ?: return@drawBehind
         val colour = shelf.layers.getOrNull(last.contentType as? Int ?: LAYER_HERO) ?: return@drawBehind
         val end = (last.offset + last.size).toFloat()
