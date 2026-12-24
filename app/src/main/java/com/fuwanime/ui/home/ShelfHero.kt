@@ -42,7 +42,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -87,6 +86,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.fuwanime.R
 import com.fuwanime.ui.components.NetImage
+import com.fuwanime.ui.components.ProgressLine
 import com.fuwanime.ui.components.SkeletonBox
 import com.fuwanime.ui.motion.LocalReduceMotion
 import com.fuwanime.ui.motion.Motion
@@ -127,7 +127,9 @@ private const val COVER_RATIO = 0.7f
 private val SpineWidth = 48.dp
 private val CaseGap = 10.dp
 private val ShelfTop = 14.dp
+/** A flat board is one 6dp line; a layered one is a stack of thinner ones. */
 private val LipHeight = 6.dp
+private val LipLayerHeight = 2.4.dp
 private val StageShape = RoundedCornerShape(40.dp)
 
 // The hinge side stays tighter than the free side, so a turning case reads as one solid object.
@@ -220,6 +222,7 @@ fun ShelfHero(
         Box(
             Modifier
                 .fillMaxWidth()
+                .shelfWall()
                 .padding(top = ShelfTop)
                 .height(coverHeight)
                 .draggable(
@@ -273,7 +276,7 @@ fun ShelfHero(
 @Composable
 private fun currentShelfColors(): ShelfColors = LocalShelfColors.current ?: MaterialTheme.colorScheme.shelfColors()
 
-/** The rounded colour block the shelf stands in. Flat on purpose: the posters bring the colour. */
+/** The rounded colour block the shelf stands in. */
 @Composable
 private fun ShelfStage(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Column(
@@ -283,10 +286,20 @@ private fun ShelfStage(modifier: Modifier = Modifier, content: @Composable Colum
     )
 }
 
+/** The light on the wall behind the cases: it starts as the stage and changes only on its way down to the board. */
+@Composable
+private fun Modifier.shelfWall(): Modifier {
+    val shelf = currentShelfColors()
+    return background(Brush.verticalGradient(listOf(shelf.stage, shelf.glow)))
+}
+
 /** The board the cases stand on, from edge to edge. */
 @Composable
 private fun ShelfLip() {
-    Box(Modifier.fillMaxWidth().height(LipHeight).background(currentShelfColors().lip))
+    val layers = currentShelfColors().lip
+    Column(Modifier.fillMaxWidth()) {
+        layers.forEach { Box(Modifier.fillMaxWidth().height(if (layers.size == 1) LipHeight else LipLayerHeight).background(it)) }
+    }
 }
 
 /** A case is two flat faces hinged on one edge; both read [position] while drawing, never while composing. */
@@ -352,8 +365,8 @@ private fun ShelfCase(
         }
     }
 
-    val spine = spineColor(item.poster)
-    val onSpine = if (spineTextIsDark(spine.luminance())) Color.Black else Color.White
+    val (spineTop, spineBottom) = spineColors(item.poster)
+    val onSpine = if (spineTextIsDark(lerp(spineTop, spineBottom, 0.5f).luminance())) Color.Black else Color.White
     Box(
         spineModifier
             .graphicsLayer {
@@ -366,7 +379,7 @@ private fun ShelfCase(
                 alpha = if (angle < 1f) 0f else shelfEdge(count, slot, livePosition())
             }
             .clip(SpineShape)
-            .background(spine)
+            .background(Brush.verticalGradient(listOf(spineTop, spineBottom)))
             .then(
                 if (selected) {
                     Modifier.clearAndSetSemantics {}
@@ -395,12 +408,13 @@ private fun ShelfCase(
     }
 }
 
-/** The shelf's spine colour with a hint of the poster, so every spine differs but the shelf stays one colour family. */
+/** The shelf's spine, top and bottom, with a hint of the poster: every spine differs but the shelf stays one colour family. */
 @Composable
-private fun spineColor(poster: String): Color {
+private fun spineColors(poster: String): Pair<Color, Color> {
     val seed by rememberAnimeSeed(poster)
-    val base = currentShelfColors().spine
-    return seed?.let { lerp(base, it, 0.16f) } ?: base
+    val shelf = currentShelfColors()
+    fun tinted(base: Color) = seed?.let { lerp(base, it, shelf.spineTint) } ?: base
+    return tinted(shelf.spineTop) to tinted(shelf.spineBottom)
 }
 
 /** What the cover itself tells: its label in the corner and, for a started episode, how far it was watched. */
@@ -432,14 +446,7 @@ private fun BoxScope.CoverMarks(item: ShelfItem) {
                 .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.7f))))
                 .padding(start = 12.dp, end = 24.dp, top = 28.dp, bottom = 14.dp),
         ) {
-            LinearProgressIndicator(
-                progress = { item.progress },
-                modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
-                color = colors.tertiary,
-                trackColor = Color.White.copy(alpha = 0.3f),
-                drawStopIndicator = {},
-                gapSize = 0.dp,
-            )
+            ProgressLine(item.progress, Color.White.copy(alpha = 0.3f), Modifier.fillMaxWidth().height(4.dp).clip(CircleShape))
         }
     }
 }
@@ -495,9 +502,12 @@ private fun ShelfInfo(item: ShelfItem, reserveNote: Boolean, onOpen: () -> Unit,
         ) {
             Button(
                 onClick = onOpen,
-                modifier = Modifier.heightIn(min = 48.dp).widthIn(min = 176.dp),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .widthIn(min = 176.dp)
+                    .background(Brush.verticalGradient(listOf(shelf.button, shelf.buttonEnd)), CircleShape),
                 shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(containerColor = shelf.button, contentColor = shelf.onButton),
+                colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = shelf.onButton),
                 contentPadding = PaddingValues(horizontal = 28.dp, vertical = 10.dp),
             ) {
                 Icon(item.actionIcon, null, Modifier.size(20.dp))
@@ -529,7 +539,7 @@ fun ShelfHeroSkeleton(modifier: Modifier = Modifier) {
     val coverWidth = shelfCoverWidthDp(config.screenWidthDp, config.screenHeightDp).dp
     val coverHeight = coverWidth / COVER_RATIO
     ShelfStage(modifier) {
-        Box(Modifier.fillMaxWidth().padding(top = ShelfTop).height(coverHeight).clipToBounds(), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxWidth().shelfWall().padding(top = ShelfTop).height(coverHeight).clipToBounds(), contentAlignment = Alignment.Center) {
             Row(
                 Modifier.requiredSize(coverWidth + (SpineWidth + CaseGap) * 4, coverHeight),
                 horizontalArrangement = Arrangement.spacedBy(CaseGap),
