@@ -3,6 +3,8 @@ package com.fuwanime.ui.navigation
 import android.os.Build
 import androidx.compose.animation.core.animateFloatAsState
 import com.fuwanime.data.local.AppSettings
+import com.fuwanime.ui.home.HomeLayerTracker
+import com.fuwanime.ui.home.LocalHomeLayerTracker
 import com.fuwanime.ui.theme.LocalFuwaDark
 import com.fuwanime.ui.theme.LocalShelfColors
 import com.fuwanime.ui.theme.lerp
@@ -496,18 +498,30 @@ private fun FuwaNavHostBody(
     val density = LocalDensity.current
     var barHeight by remember { mutableStateOf(0.dp) }
     val colors = MaterialTheme.colorScheme
-    val pageEnd = LocalShelfColors.current?.pageEnd ?: colors.background
+    val shelf = LocalShelfColors.current
+    val pageEnd = shelf?.pageEnd ?: colors.background
+    val live = shelf?.live ?: colors.primary
+    val onLive = shelf?.onLive ?: colors.onPrimary
+    // On anime Home both bars take the colour of the box passing them; the other tabs keep their own.
+    val homeLayers = remember { HomeLayerTracker() }
+    val layerColors = shelf?.layers.orEmpty()
+    val layerBlend = with(density) { 36.dp.toPx() }
+    val homeShare = animateFloatAsState(
+        if ((currentTab == null || currentTab == Tab.HOME) && !reading) 1f else 0f,
+        tween(if (reduceMotion) 0 else Motion.Short),
+        label = "homeLayers",
+    )
     val itemColors = NavigationBarItemDefaults.colors(
-        selectedIconColor = colors.onPrimary,
+        selectedIconColor = onLive,
         selectedTextColor = colors.onSurface,
-        indicatorColor = colors.primary,
+        indicatorColor = live,
         unselectedIconColor = NavInactive,
         unselectedTextColor = NavInactive,
     )
     val railColors = NavigationRailItemDefaults.colors(
-        selectedIconColor = colors.onPrimary,
+        selectedIconColor = onLive,
         selectedTextColor = colors.onSurface,
-        indicatorColor = colors.primary,
+        indicatorColor = live,
         unselectedIconColor = NavInactive,
         unselectedTextColor = NavInactive,
     )
@@ -534,7 +548,7 @@ private fun FuwaNavHostBody(
         val systemNav = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val navPad = navContentPadding(rail, currentTab != null, barHeight.value, systemNav.value).dp
         Box(Modifier.weight(1f).fillMaxHeight()) {
-          CompositionLocalProvider(LocalNavBarPadding provides navPad) {
+          CompositionLocalProvider(LocalNavBarPadding provides navPad, LocalHomeLayerTracker provides homeLayers) {
             Column(Modifier.fillMaxSize()) {
             AnimatedVisibility(
                 visible = currentTab != null,
@@ -553,6 +567,7 @@ private fun FuwaNavHostBody(
                     onProfile = { profileSheet = true },
                     accountSignedIn = accountAuth != null,
                     onAccount = { accountSheet = true },
+                    tint = { homeLayers.top(it, layerColors, layerBlend, homeShare.value) },
                 )
             }
             // The bar already pads the status bar, so tab screens below it must not pad it again.
@@ -1019,7 +1034,10 @@ private fun FuwaNavHostBody(
                             .fillMaxWidth()
                             .onSizeChanged { barHeight = with(density) { it.height.toDp() } }
                             // Fades the content out under the capsule instead of cutting it off.
-                            .drawBehind { drawRect(Brush.verticalGradient(listOf(Color.Transparent, pageEnd.copy(alpha = 0.92f)))) }
+                            .drawBehind {
+                                val end = homeLayers.bottom(pageEnd, layerColors, layerBlend, homeShare.value)
+                                drawRect(Brush.verticalGradient(listOf(Color.Transparent, end.copy(alpha = 0.92f))))
+                            }
                             .navigationBarsPadding()
                             .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
                     ) {
@@ -1028,7 +1046,7 @@ private fun FuwaNavHostBody(
                                 .shadow(12.dp, NavCapsule)
                                 .clip(NavCapsule)
                                 .border(1.dp, colors.outlineVariant.copy(alpha = 0.6f), NavCapsule),
-                            containerColor = colors.surfaceContainer,
+                            containerColor = shelf?.navBar ?: colors.surfaceContainer,
                             // Keeps the first and last tab off the capsule's round ends.
                             windowInsets = WindowInsets(left = 6.dp, right = 6.dp),
                         ) {
