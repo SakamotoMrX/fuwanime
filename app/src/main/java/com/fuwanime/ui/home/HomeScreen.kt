@@ -1,4 +1,5 @@
 package com.fuwanime.ui.home
+import com.fuwanime.ui.components.ProgressLine
 import android.content.res.Resources
 import androidx.compose.ui.unit.Dp
 import com.fuwanime.data.LatestRelease
@@ -75,7 +76,6 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import androidx.compose.material.icons.rounded.Notifications
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -747,13 +747,10 @@ internal fun MangaContinueCard(entry: MangaHistoryEntity, onClick: () -> Unit, o
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp).fillMaxWidth().height(3.dp).clip(CircleShape),
-                        color = colors.tertiary,
-                        trackColor = colors.onSurface.copy(alpha = 0.14f),
-                        drawStopIndicator = {},
-                        gapSize = 0.dp,
+                    ProgressLine(
+                        progress,
+                        colors.onSurface.copy(alpha = 0.14f),
+                        Modifier.padding(top = 6.dp, bottom = 2.dp).fillMaxWidth().height(3.dp).clip(CircleShape),
                     )
                 }
             }
