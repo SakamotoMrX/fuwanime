@@ -32,10 +32,20 @@ data class ShelfColors(
     val progressStart: Color,
     /** The page as it sinks under the bottom bar. */
     val pageEnd: Color,
+    /** The boxes that slide over the shelf on Home, from the first one down, and the cards on each. */
+    val layers: List<Color>,
+    val layerCards: List<Color>,
+    /** The one card in a box that stands out, e.g. what airs next. */
+    val nextCard: Color,
+    /** What is live or active: air times, links and the open tab. */
+    val live: Color,
+    val onLive: Color,
+    /** The floating bottom bar. */
+    val navBar: Color,
 )
 
-/** Purple fading to white in five layers, like the sleeve edges of the murasaki no usuyo robe set. */
-private val Usuyo = listOf(Color(0xFFFDF4FF), Color(0xFFE5C6E8), Color(0xFFC797CC), Color(0xFFA468A8), Color(0xFF8A4A86))
+/** Purple fading to a bluish white in five layers, like the sleeve edges of the murasaki no usuyo robe set. */
+private val Usuyo = listOf(Color(0xFFE3F1F6), Color(0xFFE5C6E8), Color(0xFFC797CC), Color(0xFFA468A8), Color(0xFF8A4A86))
 
 /** Anime: dark at the top, light on the board. */
 private val AnimeShelf = ShelfColors(
@@ -44,7 +54,7 @@ private val AnimeShelf = ShelfColors(
     glow = Color(0xFF96508F),
     onStage = Color(0xFFFDF4FF),
     onStageVariant = Color(0xFFE6CFEA),
-    note = Color(0xFFF1DCF4),
+    note = Color(0xFFB9E0EC),
     lip = Usuyo,
     spineTop = Color(0xFF784773),
     spineBottom = Color(0xFF462048),
@@ -53,7 +63,13 @@ private val AnimeShelf = ShelfColors(
     buttonEnd = Color(0xFFE5C6E8),
     onButton = Color(0xFF2D1238),
     progressStart = Color(0xFFC797CC),
-    pageEnd = Color(0xFF5C2B5E),
+    pageEnd = Color(0xFF522759),
+    layers = listOf(Color(0xFF4A2054), Color(0xFF2F1539), Color(0xFF1F3346)),
+    layerCards = listOf(Color(0xFF5A2C64), Color(0xFF3E1F4A), Color(0xFF2C4860)),
+    nextCard = Color(0xFF6A3873),
+    live = Color(0xFFB9E0EC),
+    onLive = Color(0xFF172A35),
+    navBar = Color(0xFF24102E),
 )
 
 /** Manga turns the light around: bright at the top, deep on the board. */
@@ -84,6 +100,28 @@ internal fun ColorScheme.shelfColors(): ShelfColors {
         onButton = onPrimary,
         progressStart = tertiary,
         pageEnd = background,
+        layers = listOf(surfaceContainerLow, lerp(secondaryContainer, surface, 0.5f), lerp(primaryContainer, surface, 0.5f)),
+        layerCards = List(3) { surfaceContainerLowest },
+        nextCard = primaryContainer,
+        live = primary,
+        onLive = onPrimary,
+        navBar = surfaceContainer,
+    )
+}
+
+/** The scheme inside one of Home's boxes: its own surface and cards, with [ShelfColors.live] as the accent. */
+internal fun ColorScheme.layerScheme(shelf: ShelfColors, layer: Int): ColorScheme {
+    val card = shelf.layerCards[layer]
+    return copy(
+        primary = shelf.live,
+        onPrimary = shelf.onLive,
+        primaryContainer = shelf.nextCard,
+        background = shelf.layers[layer],
+        surface = shelf.layers[layer],
+        surfaceContainerLow = card,
+        surfaceContainerHigh = lerp(card, onSurface, 0.05f),
+        surfaceContainerHighest = lerp(card, onSurface, 0.12f),
+        outlineVariant = lerp(card, onSurface, 0.2f),
     )
 }
 
@@ -91,8 +129,16 @@ internal fun ColorScheme.shelfColors(): ShelfColors {
 internal fun shelfColors(scheme: ColorScheme, reading: Boolean, fixed: Boolean): ShelfColors {
     if (!fixed) return scheme.shelfColors()
     val shelf = if (reading) MangaShelf else AnimeShelf
-    // AMOLED keeps its pure black page; the shelf stays a purple block on it.
-    return if (scheme.background == Color.Black) shelf.copy(header = Color.Black, pageEnd = Color.Black) else shelf
+    if (scheme.background != Color.Black) return shelf
+    // AMOLED keeps its pure black page; the shelf stays a purple block on it and the boxes are a breath above black.
+    return shelf.copy(
+        header = Color.Black,
+        pageEnd = Color.Black,
+        layers = listOf(Color(0xFF1C0B21), Color(0xFF0C0410), Color(0xFF0A151E)),
+        layerCards = listOf(Color(0xFF2E1535), Color(0xFF1E0E25), Color(0xFF172A39)),
+        nextCard = Color(0xFF4A2054),
+        navBar = scheme.surfaceContainer,
+    )
 }
 
 internal fun lerp(a: ShelfColors, b: ShelfColors, t: Float) = ShelfColors(
@@ -111,6 +157,12 @@ internal fun lerp(a: ShelfColors, b: ShelfColors, t: Float) = ShelfColors(
     onButton = lerp(a.onButton, b.onButton, t),
     progressStart = lerp(a.progressStart, b.progressStart, t),
     pageEnd = lerp(a.pageEnd, b.pageEnd, t),
+    layers = a.layers.zip(b.layers) { from, to -> lerp(from, to, t) },
+    layerCards = a.layerCards.zip(b.layerCards) { from, to -> lerp(from, to, t) },
+    nextCard = lerp(a.nextCard, b.nextCard, t),
+    live = lerp(a.live, b.live, t),
+    onLive = lerp(a.onLive, b.onLive, t),
+    navBar = lerp(a.navBar, b.navBar, t),
 )
 
 /** Null outside the app's navigation; the shelf then takes its colours from the current scheme. */
