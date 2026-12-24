@@ -37,10 +37,10 @@ class StreamFallbackTest {
 
     /** Slug to title, all listed by every search; each show has only episode 3. */
     private val shows = mapOf(
-        "rezero-s1" to "Re:Zero kara Hajimeru Isekai Seikatsu (Episode 1 &#8211; 25) Subtitle Indonesia",
-        "rezero-s2" to "Re:Zero kara Hajimeru Isekai Seikatsu Season 2 Subtitle Indonesia",
-        "rezero-s3" to "Re:Zero kara Hajimeru Isekai Seikatsu Season 3 Subtitle Indonesia",
-        "rezero-s4" to "Re:Zero kara Hajimeru Isekai Seikatsu Season 4 Subtitle Indonesia",
+        "rezeros1" to "Re:Zero kara Hajimeru Isekai Seikatsu (Episode 1 &#8211; 25) Subtitle Indonesia",
+        "rezeros2" to "Re:Zero kara Hajimeru Isekai Seikatsu Season 2 Subtitle Indonesia",
+        "rezeros3" to "Re:Zero kara Hajimeru Isekai Seikatsu Season 3 Subtitle Indonesia",
+        "rezeros4" to "Re:Zero kara Hajimeru Isekai Seikatsu Season 4 Subtitle Indonesia",
         "frieren" to "Sousou no Frieren Subtitle Indonesia",
     )
 
@@ -95,23 +95,23 @@ class StreamFallbackTest {
     private fun file(slug: String) = "https://pixeldrain.com/api/file/$slug"
 
     @Test fun missingStreamMovesToAnotherCatalogue() {
-        assertEquals(file("rezero-s1"), url(play(null, "Re:Zero kara Hajimeru Isekai Seikatsu")))
+        assertEquals(file("rezeros1"), url(play(null, "Re:Zero kara Hajimeru Isekai Seikatsu")))
         assertEquals(file("frieren"), url(play(null, "Sousou no Frieren")))
     }
 
     @Test fun everySeasonKeepsItsOwnSeason() {
-        assertEquals(file("rezero-s2"), url(play(null, "Re:Zero kara Hajimeru Isekai Seikatsu 2nd Season")))
-        assertEquals(file("rezero-s3"), url(play(null, "Re:Zero kara Hajimeru Isekai Seikatsu 3rd Season")))
-        assertEquals(file("rezero-s4"), url(play(null, "Re:Zero kara Hajimeru Isekai Seikatsu Season 4")))
+        assertEquals(file("rezeros2"), url(play(null, "Re:Zero kara Hajimeru Isekai Seikatsu 2nd Season")))
+        assertEquals(file("rezeros3"), url(play(null, "Re:Zero kara Hajimeru Isekai Seikatsu 3rd Season")))
+        assertEquals(file("rezeros4"), url(play(null, "Re:Zero kara Hajimeru Isekai Seikatsu Season 4")))
     }
 
     @Test fun emptyServerListMovesToAnotherCatalogue() {
-        assertEquals(file("rezero-s1"), url(play(StreamData(server = emptyList()), "Re:Zero kara Hajimeru Isekai Seikatsu")))
+        assertEquals(file("rezeros1"), url(play(StreamData(server = emptyList()), "Re:Zero kara Hajimeru Isekai Seikatsu")))
     }
 
     @Test fun blockedStorageStillMovesToAnotherCatalogue() {
         val blocked = StreamData(server = listOf(ServerDto(link = "https://storages.animein.net/a.mp4", quality = "720p", type = "direct")))
-        assertEquals(file("rezero-s1"), url(play(blocked, "Re:Zero kara Hajimeru Isekai Seikatsu")))
+        assertEquals(file("rezeros1"), url(play(blocked, "Re:Zero kara Hajimeru Isekai Seikatsu")))
     }
 
     @Test fun playableStreamIsKeptWithoutAskingOthers() {
@@ -128,7 +128,7 @@ class StreamFallbackTest {
 
     @Test fun theCatalogueThatFailedIsNotAskedAgain() = runBlocking {
         val failed = Result.failure<EpisodeStream>(SourceException(SourceError.StreamUnavailable, "od"))
-        val result = repo(null).withFallback(failed, "od:rezero-s1:rezero-s1-episode-3-sub-indo", "3") { "Re:Zero kara Hajimeru Isekai Seikatsu" }
+        val result = repo(null).withFallback(failed, "od:rezeros1:rezeros1-episode-3-sub-indo", "3") { "Re:Zero kara Hajimeru Isekai Seikatsu" }
         assertTrue(result.isFailure)
         assertEquals(0, server.requestCount)
     }
