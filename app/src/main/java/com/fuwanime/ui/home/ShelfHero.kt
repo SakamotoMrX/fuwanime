@@ -131,6 +131,8 @@ private val ShelfTop = 14.dp
 private val LipHeight = 6.dp
 private val LipLayerHeight = 2.4.dp
 private val StageShape = RoundedCornerShape(40.dp)
+// Its lower edge runs on under the box that covers it.
+private val CoveredStageShape = RoundedCornerShape(topStart = 40.dp, topEnd = 40.dp)
 
 // The hinge side stays tighter than the free side, so a turning case reads as one solid object.
 private val CoverShape = RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = 28.dp, bottomEnd = 28.dp)
@@ -161,6 +163,8 @@ fun ShelfHero(
     modifier: Modifier = Modifier,
     autoAdvance: Boolean = false,
     onToggleFavorite: (Int) -> Unit = {},
+    /** How much of the stage continues under a box that overlaps it; the content stays clear of it. */
+    underlap: Dp = 0.dp,
 ) {
     if (items.isEmpty()) return
     val count = items.size
@@ -217,7 +221,7 @@ fun ShelfHero(
         }
     }
 
-    ShelfStage(modifier) {
+    ShelfStage(modifier, underlap) {
         // Not clipped: a turning case comes forward and reaches a little past its own height.
         Box(
             Modifier
@@ -278,9 +282,10 @@ private fun currentShelfColors(): ShelfColors = LocalShelfColors.current ?: Mate
 
 /** The rounded colour block the shelf stands in. */
 @Composable
-private fun ShelfStage(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+private fun ShelfStage(modifier: Modifier = Modifier, underlap: Dp = 0.dp, content: @Composable ColumnScope.() -> Unit) {
     Column(
-        modifier.fillMaxWidth().clip(StageShape).background(currentShelfColors().stage).padding(bottom = 24.dp),
+        modifier.fillMaxWidth().clip(if (underlap > 0.dp) CoveredStageShape else StageShape)
+            .background(currentShelfColors().stage).padding(bottom = 24.dp + underlap),
         horizontalAlignment = Alignment.CenterHorizontally,
         content = content,
     )
@@ -534,11 +539,11 @@ private fun ShelfInfo(item: ShelfItem, reserveNote: Boolean, onOpen: () -> Unit,
 
 /** Placeholder with the shelf's own outline: one cover between spines, a title and a button. */
 @Composable
-fun ShelfHeroSkeleton(modifier: Modifier = Modifier) {
+fun ShelfHeroSkeleton(modifier: Modifier = Modifier, underlap: Dp = 0.dp) {
     val config = LocalConfiguration.current
     val coverWidth = shelfCoverWidthDp(config.screenWidthDp, config.screenHeightDp).dp
     val coverHeight = coverWidth / COVER_RATIO
-    ShelfStage(modifier) {
+    ShelfStage(modifier, underlap) {
         Box(Modifier.fillMaxWidth().shelfWall().padding(top = ShelfTop).height(coverHeight).clipToBounds(), contentAlignment = Alignment.Center) {
             Row(
                 Modifier.requiredSize(coverWidth + (SpineWidth + CaseGap) * 4, coverHeight),
