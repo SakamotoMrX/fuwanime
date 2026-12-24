@@ -156,7 +156,9 @@ fresh
 tap "Tambah ke Koleksi"; sleep 1
 adb shell input swipe 900 700 180 700 250; sleep 2
 tap "Tambah ke Koleksi"; sleep 1
-tap "Koleksi"; sleep 2; tap "Favorit*"; shot qa5e-favorites 3
+tap "Koleksi"; sleep 2; tap "Semua"; shot qa5e-favorites 3
+adb shell input swipe 540 1700 540 900 400; shot qa5e2-favorites-scrolled 2
+adb shell input swipe 540 1100 540 1900 400; shot qa5e3-favorites-back 2
 tap "Beranda"; sleep 2; tap "Pengaturan"; shot qa5f-settings 3
 adb shell input keyevent KEYCODE_BACK; sleep 1; alive
 
@@ -166,9 +168,10 @@ echo "widget provider: $(adb shell dumpsys appwidget | grep -c ContinueWidgetRec
 
 # 8. Koleksi: Favorit sort + badge, long-press multi-select, back clears it, Statistik + recap card.
 fresh
-tap "Koleksi"; sleep 2; tap "Favorit*"; sleep 2
-tap "Terakhir ditonton"; shot qa8a-fav-sort 2
-chip_y=$(find_xy "Terakhir ditonton" | cut -d' ' -f2)
+tap "Koleksi"; sleep 2; tap "Semua"; sleep 2
+tap "Filter dan urutan"; sleep 2; tap "Terakhir ditonton"; shot qa8a-fav-sort 2
+adb shell input keyevent KEYCODE_BACK; sleep 1
+chip_y=$(find_xy "Filter dan urutan" | cut -d' ' -f2)
 adb shell input swipe 190 $(( ${chip_y:-600} + 300 )) 190 $(( ${chip_y:-600} + 300 )) 900; shot qa8b-select 1.5
 adb shell input keyevent KEYCODE_BACK; shot qa8c-select-cleared 1.5
 [ -n "$(find_xy "Koleksi")" ] && echo "select: back stays on Koleksi" | tee -a "$OUT/qa-checks.txt" || echo "select: back left Koleksi" | tee -a "$OUT/qa-checks.txt"
