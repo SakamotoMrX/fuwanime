@@ -21,7 +21,7 @@ suspend fun AnimeRepository.withFallback(
     title: suspend () -> String,
 ): Result<EpisodeStream> {
     val sources = primary.getOrNull()?.sources.orEmpty()
-    if (sources.isEmpty() || sources.any { !isBlockedStorage(it.url) }) return primary
+    if (sources.any { !isBlockedStorage(it.url) }) return primary
     val number = episodeNumber.ifBlank { primary.getOrNull()?.episode?.number.orEmpty() }
     // The catalogue that just came up empty is skipped: asking it again would only hold the spinner.
     val own = listOf(OD_PREFIX, KR_PREFIX, AK_PREFIX).firstOrNull { episodeId.startsWith(it) }
