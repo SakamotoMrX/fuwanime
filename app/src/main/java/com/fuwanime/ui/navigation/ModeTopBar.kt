@@ -1,5 +1,8 @@
 package com.fuwanime.ui.navigation
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import com.fuwanime.ui.theme.LocalShelfColors
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -67,7 +70,13 @@ fun ModeTopBar(
     onAccount: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    Surface(modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface) {
+    val page = MaterialTheme.colorScheme.surface
+    val top = LocalShelfColors.current?.header ?: page
+    Surface(
+        modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(top, page))),
+        color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    ) {
         Column(Modifier.statusBarsPadding()) {
             Row(
                 Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
