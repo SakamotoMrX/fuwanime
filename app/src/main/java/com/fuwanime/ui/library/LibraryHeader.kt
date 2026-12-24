@@ -315,10 +315,7 @@ internal fun LibrarySwitch(titles: List<String>, selected: Int, onSelect: (Int) 
 /** The board from Home's shelf, thinner: it closes the header and stays in sight while the collection scrolls under it. */
 @Composable
 internal fun LibraryBoard() {
-    val lip = libraryShelfColors().lip
-    Column(Modifier.fillMaxWidth()) {
-        lip.forEach { Box(Modifier.fillMaxWidth().height(if (lip.size == 1) 3.dp else 1.dp).background(it)) }
-    }
+    Box(Modifier.fillMaxWidth().height(3.dp).background(libraryShelfColors().floor))
 }
 
 private val DividerShape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)
