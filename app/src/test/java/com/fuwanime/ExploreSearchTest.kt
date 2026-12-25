@@ -54,11 +54,16 @@ class ExploreSearchTest {
     private lateinit var db: FuwaDatabase
     private val started = mutableListOf<ExploreViewModel>()
 
-    /** The main catalogue: knows Blue Lock and nothing else. */
+    /** The main catalogue: browsing lists Naruto, and the only keyword with a hit is Blue Lock. */
     private class BlueLockApi : FakeAnimeApi() {
         override suspend fun explore(page: Int, sort: String, keyword: String): ApiResponse<MovieListData> {
             super.explore(page, sort, keyword)
-            val hits = if (page == 0 && keyword == "blue lock") listOf(AnimeDto(id = "4619", title = "Blue Lock")) else emptyList()
+            val hits = when {
+                page != 0 -> emptyList()
+                keyword.isEmpty() -> listOf(AnimeDto(id = "1", title = "Naruto"))
+                keyword == "blue lock" -> listOf(AnimeDto(id = "4619", title = "Blue Lock"))
+                else -> emptyList()
+            }
             return ApiResponse(data = MovieListData(hits))
         }
     }
