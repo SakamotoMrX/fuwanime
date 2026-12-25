@@ -174,6 +174,21 @@ class StreamLookupTest {
         assertEquals(storage, url(repo.withFallback(repo.stream(episode.id), episode.id, episode.number) { filmTitle }))
     }
 
+    /** The main catalogue numbers some films -1, and knows some by their English name only. */
+    @Test fun aFilmPlaysWhateverItsNumberOrNameOnTheMainCatalogue() = runBlocking {
+        val api = object : FakeAnimeApi() {
+            override suspend fun explore(page: Int, sort: String, keyword: String): ApiResponse<MovieListData> =
+                ApiResponse(data = MovieListData(listOf(AnimeDto(id = "1", title = "The Girl Who Leapt Through Time", type = "MOVIE"))))
+
+            override suspend fun episodes(animeId: String, page: Int, search: String, idUser: String, keyClient: String): ApiResponse<EpisodeListData> =
+                ApiResponse(data = EpisodeListData(if (search.isEmpty()) listOf(EpisodeDto(id = "film", index = "-1")) else emptyList()))
+
+            override suspend fun stream(episodeId: String): ApiResponse<StreamData> =
+                ApiResponse(data = StreamData(server = listOf(ServerDto(link = storage, quality = "720p", type = "direct"))))
+        }
+        assertEquals(storage, url(AnimeRepository(api, linkOpens = { true }).withFallback(nothing, "ak:film:nonton-film", "1") { filmTitle }))
+    }
+
     @Test fun onlyTheBatchRowOfASeriesIsLeftOut() = runBlocking {
         val prologue = """{"slug":"show-episode-0","number":0,"title":"Prologue"}"""
         assertEquals(listOf("ak:show:show-episode-0"), animekompi("TV", "$batchRow,$prologue").episodes("ak:show").map { it.id })
