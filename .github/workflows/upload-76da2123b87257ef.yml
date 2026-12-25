@@ -1,0 +1,375 @@
+name: Search live check with the fix
+
+# Temporary diagnostic on a test branch: the same tests on the old and the fixed code. Never merged.
+on:
+  push:
+    branches: [test/search-live-2]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  old:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
+        with:
+          gradle-version: "9.3.1"
+
+      # Same Robolectric jar cache and prefetch as build.yml (the live test runs under Robolectric
+      # because AnimekompiSource needs org.json).
+      - name: Cache Robolectric android-all jars
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: ${{ runner.os }}-robolectric-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-robolectric-
+
+      - name: Prefetch Robolectric android-all jar (retry on flaky network)
+        run: |
+          DIR="$HOME/.m2/repository/org/robolectric/android-all-instrumented/15-robolectric-13954326-i7"
+          JAR="$DIR/android-all-instrumented-15-robolectric-13954326-i7.jar"
+          if [ -f "$JAR" ]; then echo "Robolectric jar sudah ada (cache)."; exit 0; fi
+          mkdir -p "$DIR"
+          URL="https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented/15-robolectric-13954326-i7/android-all-instrumented-15-robolectric-13954326-i7.jar"
+          for attempt in 1 2 3 4 5; do
+            echo "Download percobaan $attempt..."
+            if curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 30 -o "$JAR" "$URL"; then
+              echo "Berhasil."; break
+            fi
+            sleep 10
+          done
+          test -f "$JAR"
+
+      - name: Write ExploreSearchTest.kt
+        run: |
+          cat > app/src/test/java/com/fuwanime/ExploreSearchTest.kt <<'KOTLIN'
+          package com.fuwanime
+
+          import android.app.Application
+          import android.content.Context
+          import androidx.lifecycle.SavedStateHandle
+          import androidx.lifecycle.viewModelScope
+          import androidx.room.Room
+          import androidx.test.core.app.ApplicationProvider
+          import com.fuwanime.data.AnimeRepository
+          import com.fuwanime.data.LibraryRepository
+          import com.fuwanime.data.local.FuwaDatabase
+          import com.fuwanime.data.local.SettingsStore
+          import com.fuwanime.data.manga.MangaRepository
+          import com.fuwanime.data.remote.AnimeDto
+          import com.fuwanime.data.remote.ApiResponse
+          import com.fuwanime.data.remote.MovieListData
+          import com.fuwanime.data.remote.OtakudesuSource
+          import com.fuwanime.ui.explore.ExploreUiState
+          import com.fuwanime.ui.explore.ExploreViewModel
+          import com.fuwanime.ui.explore.SearchKind
+          import java.io.IOException
+          import java.util.concurrent.Executors
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.ExperimentalCoroutinesApi
+          import kotlinx.coroutines.asCoroutineDispatcher
+          import kotlinx.coroutines.cancelAndJoin
+          import kotlinx.coroutines.flow.first
+          import kotlinx.coroutines.job
+          import kotlinx.coroutines.runBlocking
+          import kotlinx.coroutines.test.resetMain
+          import kotlinx.coroutines.test.setMain
+          import kotlinx.coroutines.withContext
+          import kotlinx.coroutines.withTimeout
+          import okhttp3.OkHttpClient
+          import org.junit.After
+          import org.junit.Assert.assertEquals
+          import org.junit.Assert.assertFalse
+          import org.junit.Assert.assertNull
+          import org.junit.Assert.assertTrue
+          import org.junit.Before
+          import org.junit.Test
+          import org.junit.runner.RunWith
+          import org.robolectric.RobolectricTestRunner
+          import org.robolectric.annotation.Config
+
+          /** What the Explore search box shows for a keyword, down to the state the screen draws. */
+          @OptIn(ExperimentalCoroutinesApi::class)
+          @RunWith(RobolectricTestRunner::class)
+          @Config(sdk = [35], application = Application::class)
+          class ExploreSearchTest {
+              private val context = ApplicationProvider.getApplicationContext<Context>()
+              private val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+              private val settings = SettingsStore(context)
+              private lateinit var db: FuwaDatabase
+              private val started = mutableListOf<ExploreViewModel>()
+
+              /** The main catalogue: knows Blue Lock and nothing else. */
+              private class BlueLockApi : FakeAnimeApi() {
+                  override suspend fun explore(page: Int, sort: String, keyword: String): ApiResponse<MovieListData> {
+                      super.explore(page, sort, keyword)
+                      val hits = if (page == 0 && keyword == "blue lock") listOf(AnimeDto(id = "4619", title = "Blue Lock")) else emptyList()
+                      return ApiResponse(data = MovieListData(hits))
+                  }
+              }
+
+              private val unreachable = OtakudesuSource(OkHttpClient.Builder().addInterceptor { throw IOException("blocked") }.build())
+
+              @Before fun setUp() {
+                  Dispatchers.setMain(main)
+                  db = Room.inMemoryDatabaseBuilder(context, FuwaDatabase::class.java).allowMainThreadQueries().build()
+              }
+
+              @After fun tearDown() {
+                  runBlocking {
+                      started.forEach { it.viewModelScope.coroutineContext.job.cancelAndJoin() }
+                      settings.setSearchKind("")
+                  }
+                  Dispatchers.resetMain()
+                  main.close()
+                  db.close()
+              }
+
+              /** Opens Explore, types [query] and returns the state once every catalogue has answered. */
+              private suspend fun search(query: String, otakudesu: OtakudesuSource? = null): ExploreUiState {
+                  val vm = withContext(main) {
+                      ExploreViewModel(AnimeRepository(BlueLockApi(), otakudesu = otakudesu), LibraryRepository(db), MangaRepository({ "id" }), settings, SavedStateHandle())
+                  }
+                  started += vm
+                  withTimeout(10_000) { vm.state.first { it.endReached || it.results.isNotEmpty() } }
+                  withContext(main) { vm.submitSearch(query) }
+                  return withTimeout(10_000) {
+                      vm.state.first { it.filters.query == query && it.endReached && !it.loading && !it.loadingMore && !it.mangaLoading && !it.kuramanimeLoading && !it.animekompiLoading && !it.otakudesuLoading }
+                  }
+              }
+
+              @Test fun mangaOnlyChoiceSavedByAnOlderVersionDoesNotHideAnime() = runBlocking {
+                  settings.setSearchKind(SearchKind.MANGA.name)
+                  assertEquals(listOf("Blue Lock"), search("blue lock").results.map { it.title })
+              }
+
+              @Test fun savedChoiceThatStillShowsAnimeIsKept() = runBlocking {
+                  settings.setSearchKind(SearchKind.ALL.name)
+                  val s = search("blue lock")
+                  assertEquals(SearchKind.ALL, s.filters.kind)
+                  assertEquals(listOf("Blue Lock"), s.results.map { it.title })
+              }
+
+          }
+          KOTLIN
+
+      - name: Write ExploreLiveTest.kt
+        run: |
+          cat > app/src/test/java/com/fuwanime/ExploreLiveTest.kt <<'KOTLIN'
+          package com.fuwanime
+
+          import android.app.Application
+          import android.content.Context
+          import androidx.lifecycle.SavedStateHandle
+          import androidx.lifecycle.viewModelScope
+          import androidx.room.Room
+          import androidx.test.core.app.ApplicationProvider
+          import com.fuwanime.data.*
+          import com.fuwanime.data.local.FuwaDatabase
+          import com.fuwanime.data.local.SettingsStore
+          import com.fuwanime.data.manga.MangaRepository
+          import com.fuwanime.data.remote.AnimeApiService
+          import com.fuwanime.ui.explore.ExploreViewModel
+          import java.util.concurrent.Executors
+          import kotlinx.coroutines.*
+          import kotlinx.coroutines.flow.first
+          import kotlinx.coroutines.test.setMain
+          import org.junit.Test
+          import org.junit.runner.RunWith
+          import org.robolectric.RobolectricTestRunner
+          import org.robolectric.annotation.Config
+
+          @OptIn(ExperimentalCoroutinesApi::class)
+          @RunWith(RobolectricTestRunner::class)
+          @Config(sdk = [35], application = Application::class)
+          class ExploreLiveTest {
+              @Test fun live() = runBlocking {
+                  val ctx = ApplicationProvider.getApplicationContext<Context>()
+                  val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher(); Dispatchers.setMain(main)
+                  val db = Room.inMemoryDatabaseBuilder(ctx, FuwaDatabase::class.java).allowMainThreadQueries().build()
+                  val client = AnimeApiService.createHttpClient(); val settings = SettingsStore(ctx)
+                  val stack = AnimeStack(client, client, null, { true }, { DEFAULT_SOURCE_ORDER }, { _, c -> { c } }, { true })
+                  for (kind in listOf("", "MANGA", "ALL")) {
+                      settings.setSearchKind(kind)
+                      val vm = withContext(main) { ExploreViewModel(stack.repository, LibraryRepository(db), MangaRepository({ "id" }), settings, SavedStateHandle()) }
+                      delay(1500)
+                      for (q in listOf("blue lock", "one piece", "jujutsu kaisen", "sousou no frieren", "zzqqxx")) {
+                          withContext(main) { vm.submitSearch(q) }
+                          val s = withTimeoutOrNull(60_000) { vm.state.first { it.filters.query == q && it.endReached && !it.loading && !it.loadingMore && !it.mangaLoading && !it.kuramanimeLoading && !it.animekompiLoading && !it.otakudesuLoading } } ?: vm.state.value
+                          println("DIAG saved='$kind' '$q' -> ${s.results.size} ${s.results.take(5).map { it.title }} error=${s.error != null} state=${s.toString().substringAfterLast("donghuaLoading")}")
+                      }
+                      vm.viewModelScope.cancel()
+                  }
+              }
+          }
+          KOTLIN
+
+
+      - name: Run the search tests
+        run: gradle testDebugUnitTest -PskipRust=true --continue --tests '*ExploreSearchTest' --tests '*ExploreLiveTest'
+
+      - name: Print the findings
+        if: always()
+        run: |
+          grep -ahE "DIAG|<testcase|<failure" -r app/build/test-results/testDebugUnitTest --include=*.xml | cut -c1-400
+
+  fixed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
+        with:
+          gradle-version: "9.3.1"
+
+      # Same Robolectric jar cache and prefetch as build.yml (the live test runs under Robolectric
+      # because AnimekompiSource needs org.json).
+      - name: Cache Robolectric android-all jars
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: ${{ runner.os }}-robolectric-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-robolectric-
+
+      - name: Prefetch Robolectric android-all jar (retry on flaky network)
+        run: |
+          DIR="$HOME/.m2/repository/org/robolectric/android-all-instrumented/15-robolectric-13954326-i7"
+          JAR="$DIR/android-all-instrumented-15-robolectric-13954326-i7.jar"
+          if [ -f "$JAR" ]; then echo "Robolectric jar sudah ada (cache)."; exit 0; fi
+          mkdir -p "$DIR"
+          URL="https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented/15-robolectric-13954326-i7/android-all-instrumented-15-robolectric-13954326-i7.jar"
+          for attempt in 1 2 3 4 5; do
+            echo "Download percobaan $attempt..."
+            if curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 30 -o "$JAR" "$URL"; then
+              echo "Berhasil."; break
+            fi
+            sleep 10
+          done
+          test -f "$JAR"
+
+      - name: Apply the fix
+        run: |
+          base64 -d <<'P' | gunzip > /tmp/fix.patch
+          H4sIAM0sLmsC/80ba28j1fV7fsXFH+iYOGPn/dAmbDabZReSzTYOoIqi6Hrm2r7r8dxh7kwSsxtpW0QLiKVUhVZVgUILEqpUVi2IotJtf0yJd/dT/0LPuXfG
+          nhk/YicFamljz51zzj3vc+5jbV6tkqmpGg8ILVLPK0rfKjYpd4s36QEtWqJZrIaH1OVNVgx5kR15jvBZcVN/ly2fMddsBKRyDuQJ7trsiFQq9tL8bKVimqXl
+          UonNzM+R6VJpYW5uYmpq6lzcTUxOTp6Pw4sXydT8/GJhmUzi1/QigRHP5wc0YKQaumSXydAJ5FM+t40JEn+i0Us+da26ubl9Y+9HZGqNXBJHxraweZUz3/So
+          bXO3ZgTCI6sE/t6gdj5PbpFtJiWtsXIAcyRo4odbwgXga/AlzV0Rgv5ss8yob9V3qtVCGjjggcMAWgY+zAMsidC3mLFr6gGz4otDyfZdse9rdvOFiakkgaZm
+          ZBwS+3XuBlk61Aq4cLdohTlAi1eJIVE2s8qdgPnSxPcHbAPECcgaKeVPm85yQOL9CDtPmCMZcUPHyUwr3HU18WhzHjRXVhThKxoiSXZyJK10J9EDVyh3mJ0n
+          Q7SlAferClLPeLpuJwfr9rDOXHIrDYGfobKjZ46l8UH0k2IPIwrR1xQuiBX4rT7ElBoAHXWffnucET5h4TNLnrX7qMIhns8cQe0xJej8zpPjCTIoZ+xulp/d
+          2isjlS36cus55gfcoo7OM/a5kvdznB1CFmLOGfN3Ej9K4bPLS3PVpcVZ01y0p2eWqVU5ZwpPzXHGLJ6igYl8ema6sEAm8WsJ87hNA0osh0pJIpRneTLrHlCH
+          KOIN0fT4FpgavHcFsrgAf0Gnq1IwdKELLALaCG2w4wiwtnBr9ZAOhlR+U3ziCbJOGqx1KHybSJXpiSVCxyauCIjPKDwLlxFRJUGdEXYU+CATCOaIWshkgUgB
+          MhDW9IIWcbgMYGImFXITp0MkXSi4JE0uJQYoeaKop0dGk47fT6A8OnFKix3FG1rtiyWl9sUZKKMwMAg2HXQsCIAVWQ4AyNSCPwPOBqHsy8DIT2RjjpigfHat
+          CgWUByaX10VwyaFuw1Bhlv08aTosAFCXNlWk+qG7QQMLMmwNRsvd6UADIdupGggIlMwaC3b86xDXim5P5BeLsWDEEaBsHkiyrvxzm7o1Wlx3QKGHHGYi3CVz
+          5oJZ0iYiTXw/JVynRay64BYjkh5AqqmwKlIL6jQgh8rwdW6zvjOzA+a3tMcSmKMOViaHtEUq1GqYRDFA6lQqpsSh23UT5AVcCR2RNMEYZi/5J9PqdS0HHV2J
+          Nky/DdAh6ndfJ9HQs7FxukWkqg9QCbyWESVnLKidRK1eKORVRQMao+PsPDr7Jl3hWPnbzMIS+tvM4mxhcWR/w4+jYxEZqYtDJVuhF4q59i6GHUPeHhsK6fvC
+          B6A+TYRy8WRFSSeITolIytbtAqHR6E4MLaMSe3Z+GuSdnIU2dTyxdeExsQkJfWawTGxltN4IfdpUPrZLD4Ft3ZzouLjMqhQeDJVttjjGaT5yBOT5Jfjt1sAv
+          11bJTB79CH3KmC9FPRyUs+N0C5d1G0DRntFhYqtjM6W/nqAcm0IhaxfASI3cvh3LzOUVrbN8r2tqR0bfdm7oblHz12NQ7bOzi4vKeEuz36rxutXsezReT0kd
+          23gDKXw/xpsrodUm50rL36rxOt3F92i7bIcztukGEfjuLTe4iYZ5iqruyynmFvWiRe7rpZB51HSyzehp8FGTXJ1emLMrCzOmWZljM9NLVTqkST6VZp+m+FQc
+          lWkWsDjCX3RVrYsLGlQ1Q6u5aMmH9gvlfpO5YW6trB4uRDTXhqB1l6u5tesiMtmYmGqhm1vbU82MgA7V73TAUE8dISTTjWvcLXTJT45CPrXqBuEE9DB6TCZ6
+          6wrT7TWzVYcWIUOf1sJXnVZ5o86sBmkBOuC6LtMLUgqdS4D818Aw5ijip5bYubUNfIwFHAUfm5dIJL2yBhooi/vjHwSqszHJXszQKPSo4+TWoF3two4UME05
+          XsD0hY8CpkRLbH6xNG2aS7OlheWl6vRoAdOf5vCA6Y/zHQfMHqe2atG5c6aI2QgrlDRwVdsIXYsTB4Qk8BiCA7i1GvUbsHLzmEs9fu6gYbBCg6JC60SGzQqE
+          aMBt2oA1tQcLFZvXw0ro1niB3IQ0r0UiTRiBZj6CxJLUoJ4Jq60mPEraRAxg0IZ/Fkri0Bo/S+zcAC02YznPGDtPQaAAx6wZ0gC0BnEeczRy8JQReczwebk+
+          5W9cHy+EBuJEYUQX6EJprrpsmnSW2gvz03OjhdFgusNDaTDemcPpwRtftu/8ZNxwav/1o/Z7rz/4+lftD947Uzy17/7hm6/+dPLq54/e+ezhvbv/+ceb7dd+
+          3X7nnyef3X/w5989uvN6+/2Pvvn6y3/f+en5gunRK5+evPaz9vuftP/+dvs3H7Y/f/fhvz5ov/UJTKi5P/nFvYev3P/mq7snn73ZfvcLmPDhvb+1/3in/ftP
+          Htz/5YOv3zt5+61HP7/78N67KV5Gjpj2V68++u3HWqYzBszJGx8+vH//5OO/PPwC+Qb+NEMjh8vJq5+CHsaLl7ECZXCEzLH5ueo0o6bJ2NLcQml5tAgZOzT+
+          L0oM5t5zlhkxQpnRvnXuKlOBjAvUUjWmwiXtX2LcFu1UmQpzwma3ymywBmkIlzUkYDhgDmjXzlFjrlIvlJGQ/4MSA/yJb6O+BEwGfTbL43NOtc+5BzDpo4Ax
+          sCZcdohqYGrjMA6bqH+LPrDgsSlUIWapeCra7KCoj0ZSwTLOrBg1pUKJTE4XpmdKGDWTHrUauOQDZDNGnpicmORNT/gBduS+4LYJs5nrnudwi2Kn3vMemnjo
+          awJzA7+Pguz7I9PhVWa1wB3MMm7QqgODq/DWYcNgD+JtgDIsg/tA+gLY3oU/va9QL8CWz7K83/DFAbeZ30FJim7i6Yapdgh3mSckD4TfGgK5xSs+9VsjwTrC
+          oo55BcYuw2OFSnYqcDm5nz8EWm2Dm2qveiRWfNYUAdNyXg7ECJAe32XSE+5QpiPgbVAww/0UlPN08J14c6Os0lh/hJCb0UGVmT51GhW8s6N0KkL3HKMDivFl
+          cmFe29k8spiXCgH1Lgy4g0Fghb6PcbB5xKwQjCA7YA0RONw9QpcUAO0yaV7m0sPjEzYcDARgPvDoBtTZ6AyDRYYhUdkB7U4zDMGirsWcddd+WnB3GGDVEYf6
+          PGkY1E1RGfbaD91L4OJQcWrDwFQQ+7ho2qbDuVKQI8DhCU82SQ0A2wOdw3MHTDTqQeDNmjuNq/C94XCwSPelXzNvhi4PzPVqkNB0YlxK5gdgGPzafCmkjjwN
+          6gruwp0GdF3VhOEwe37Yj84ldUrW5wUWjD7DYDUXupPd0H0e9JMC8EVFOMyCqmpBQu78RkK7CmsgNHVdEajMjNWjymtYfvAE93k8vMMNq/hsMDrIrYgjddQE
+          jYTwCY13uQrExuO5QCgctZGqf6lrScT26aHUZ7QXd7zgmmsMjCu82gB6ywNkJKrRV6QEnObckHaDrJIXZudfLBDaLTkwlihAXbTUlne3VMc3MuIbU3iebGmf
+          TVOKSxluZyeGI/++EH2vGfleethjA7FOnjKhIylDNDpsr46HmvELI98/lfSjGZ8+A91U4TIi5jMoDvzh4FaA6xO7skLSpbGHekD9QG1yN0OAcVSF2aleyOZ3
+          JW73HsAeuIAStnNuu0IaLnrPJVhckC1IQmrfEbdMsWPErf3uUX7MgLYUYiAC+AgBdmmDqQoKj0Y+eY1GHDDfB8NAAy49BsTxzltUXgwP2q0Vcs0NcIPUD1ZI
+          WbWihdiP44H8CklU3QuporqWvbQjQ/BlMzmFpt6hmrkxhAqt44m2vuXlqV3/VVIijz/e2TWG51wFdYSJOpdX9yB2qkbcNBgcbZGbW5hezhU61+ZyHa3m8tE5
+          SeJ4Jc0EdPSh7yalNNTlklWSEtZARvMJ3OjQ5Dg2c9JLQldtP6N/AJ1Ma2EkU7d5KeSOzZSH2zbYg/lY2iGl3IK8ASsGkqj2BmgCZILVFV5nqCCmke/42UWd
+          SJWZIQie9dLukKjzcYky0CUTItkV4BYbWZO729AW+a04EGIuoxgqpKIkSiUm9iAghgOlGanrEP5hCOmNSZAv4jejtouqUimmA8g9lyF7pvlOFOkef9PBaILY
+          m3iZRh1Vpbv1bjmN8hD2BOk2o/c2SJxCUE/dPszI5XrNn9Vsp01Iuhmq2bQcAa6V0nZ67DiZMHYgYjtJGRy75TFJXngJlNl6UWUK7bYyUWag72PRPZLu7RC8
+          M0Jdech80FNPQklmBl3XDDVFNx10zvxWsm78ZHQ7AjJEuhdOWgmD4aCJd/y6HY/2uqwte45cM8sfI5H2jHyCMSDe+Q3jPWshw67AcGZVYtwiOW7nyDG8iq1d
+          INlFoZHvb/C4CEyugnDd4US7ZkyX9mH1jFeCD5pmfJHRl4H20cQ9lNu3cSDaQ9F3nzYxVRn61kyKeEaBinRYafLISbXtUt4cJbe+nGVycR824zM6RRczsf4B
+          2TktAww8BiPxHZz04zbmpGhIrRC30mC9tzmiF703BaIXPefQx4Oz8kXVyqB/q7l3XKe1oa5oKVtfaq27O5jYngMxIcFeFgwNcBWqpnI/MMLqoAQ0IEkk7p9t
+          r19/at1Ut8+6aMnO24iKWbJcFeJATFa9jn80qadNoyvdcX6guOoGmhZ1D1rYMiwNnTL2q0qwa/IZKCnnE299aysrnOqQ8A5WrwgDNJCmV0hcI1NXx8bS2xm0
+          RN3NuC8o05Z8vs7c9Y04eaozWLyLyCJHH6avrOg3Qzt01PZqLp2sEr1Bj3i4QjJkIhtEqaAHUN1ilKa6pTaISuom+2AN7KGOrsPKwm5dpfKafDqUAQh9Bf+H
+          whkFPrtcaq05kPfjif8CdexMDPsyAAA=
+          P
+          git apply --stat --apply /tmp/fix.patch
+
+      - name: Write ExploreLiveTest.kt
+        run: |
+          cat > app/src/test/java/com/fuwanime/ExploreLiveTest.kt <<'KOTLIN'
+          package com.fuwanime
+
+          import android.app.Application
+          import android.content.Context
+          import androidx.lifecycle.SavedStateHandle
+          import androidx.lifecycle.viewModelScope
+          import androidx.room.Room
+          import androidx.test.core.app.ApplicationProvider
+          import com.fuwanime.data.*
+          import com.fuwanime.data.local.FuwaDatabase
+          import com.fuwanime.data.local.SettingsStore
+          import com.fuwanime.data.manga.MangaRepository
+          import com.fuwanime.data.remote.AnimeApiService
+          import com.fuwanime.ui.explore.ExploreViewModel
+          import java.util.concurrent.Executors
+          import kotlinx.coroutines.*
+          import kotlinx.coroutines.flow.first
+          import kotlinx.coroutines.test.setMain
+          import org.junit.Test
+          import org.junit.runner.RunWith
+          import org.robolectric.RobolectricTestRunner
+          import org.robolectric.annotation.Config
+
+          @OptIn(ExperimentalCoroutinesApi::class)
+          @RunWith(RobolectricTestRunner::class)
+          @Config(sdk = [35], application = Application::class)
+          class ExploreLiveTest {
+              @Test fun live() = runBlocking {
+                  val ctx = ApplicationProvider.getApplicationContext<Context>()
+                  val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher(); Dispatchers.setMain(main)
+                  val db = Room.inMemoryDatabaseBuilder(ctx, FuwaDatabase::class.java).allowMainThreadQueries().build()
+                  val client = AnimeApiService.createHttpClient(); val settings = SettingsStore(ctx)
+                  val stack = AnimeStack(client, client, null, { true }, { DEFAULT_SOURCE_ORDER }, { _, c -> { c } }, { true })
+                  for (kind in listOf("", "MANGA", "ALL")) {
+                      settings.setSearchKind(kind)
+                      val vm = withContext(main) { ExploreViewModel(stack.repository, LibraryRepository(db), MangaRepository({ "id" }), settings, SavedStateHandle()) }
+                      delay(1500)
+                      for (q in listOf("blue lock", "one piece", "jujutsu kaisen", "sousou no frieren", "zzqqxx")) {
+                          withContext(main) { vm.submitSearch(q) }
+                          val s = withTimeoutOrNull(60_000) { vm.state.first { it.filters.query == q && it.endReached && !it.loading && !it.loadingMore && !it.mangaLoading && !it.kuramanimeLoading && !it.animekompiLoading && !it.otakudesuLoading } } ?: vm.state.value
+                          println("DIAG saved='$kind' '$q' -> ${s.results.size} ${s.results.take(5).map { it.title }} error=${s.error != null} state=${s.toString().substringAfterLast("donghuaLoading")}")
+                      }
+                      vm.viewModelScope.cancel()
+                  }
+              }
+          }
+          KOTLIN
+
+
+      - name: Run the search tests
+        run: gradle testDebugUnitTest -PskipRust=true --continue --tests '*ExploreSearchTest' --tests '*ExploreLiveTest'
+
+      - name: Print the findings
+        if: always()
+        run: |
+          grep -ahE "DIAG|<testcase|<failure" -r app/build/test-results/testDebugUnitTest --include=*.xml | cut -c1-400
+
