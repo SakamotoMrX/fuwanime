@@ -1,0 +1,95 @@
+name: Search live check
+
+# Temporary diagnostic on a test branch: runs the production parsers against the real sites. Never merged.
+on:
+  push:
+    branches: [test/search-live]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
+        with:
+          gradle-version: "9.3.1"
+
+      - name: Compare resolvers
+        run: |
+          for h in xyz-api.animein.net v11.animekompi.sbs v20.kuramanime.ing otakudesu.show rajadonghua.com; do
+            for ns in 1.1.1.1 1.0.0.1 1.1.1.2 1.1.1.3 8.8.8.8 9.9.9.9; do
+              for t in A AAAA HTTPS; do echo "DNS $h $t @$ns -> $(dig +time=4 +tries=1 +noall +answer +comments $h $t @$ns | grep -E 'status:|IN' | sed 's/;; ->>HEADER<<- opcode: QUERY, //' | tr '\n\t' '  ')"; done
+            done
+          done
+
+      - name: Write the diagnostic test
+        run: |
+          cat > core/src/desktopTest/kotlin/com/fuwanime/SearchLiveTest.kt <<'KOTLIN'
+          package com.fuwanime
+
+          import com.fuwanime.data.*
+          import com.fuwanime.data.remote.*
+          import java.util.concurrent.TimeUnit
+          import kotlinx.coroutines.runBlocking
+          import okhttp3.OkHttpClient
+          import okhttp3.Request
+          import okhttp3.HttpUrl.Companion.toHttpUrl
+          import org.junit.Test
+
+          /** Diagnostic only: types the same titles into every catalogue, against the real sites. */
+          class SearchLiveTest {
+              private fun log(s: String) = println("DIAG $s")
+              private val client = AnimeApiService.createHttpClient().newBuilder().connectTimeout(12, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS)
+                  .addInterceptor { c ->
+                      val r = c.request(); val t = System.nanoTime()
+                      fun ms() = (System.nanoTime() - t) / 1_000_000
+                      val name = r.url.host + r.url.encodedPath.take(60) + "?" + r.url.query.orEmpty().take(80)
+                      try {
+                          c.proceed(r).also { p ->
+                              val moved = if (p.request.url.host != r.url.host) " movedTo=${p.request.url.host}" else ""
+                              val snip = p.peekBody(if (r.url.host.contains("animein") || !p.isSuccessful) 260 else 0).string().replace(Regex("\\s+"), " ")
+                              log("    http ${p.code} ${ms()}ms $name server=${p.header("Server")} wall=${p.header("cf-mitigated")} type=${p.header("Content-Type")}$moved body=$snip")
+                          }
+                      } catch (e: java.io.IOException) { log("    http FAIL ${ms()}ms $name ${e::class.simpleName}: ${e.message}"); throw e }
+                  }.build()
+              private val od = OtakudesuSource(client); private val kr = KuramanimeSource(client); private val ak = AnimekompiSource(client)
+              private val stack = AnimeStack(client, client, null, { true }, { DEFAULT_SOURCE_ORDER }, { _, c -> { c } }, { true })
+              private val titles = listOf("blue lock", "Blue Lock", "bluelock", "blue", "One Piece", "Naruto", "Jujutsu Kaisen", "Sousou no Frieren", "frieren", "kimetsu no yaiba", "demon slayer", "spy x family")
+
+              private suspend fun run(name: String, search: suspend (String) -> List<Anime>) {
+                  log("== $name")
+                  for (q in titles) try {
+                      val hits = search(q)
+                      log("  $name '$q' -> ${hits.size} ${hits.take(6).map { it.title + " <" + it.genres.joinToString("/") + ">" }}")
+                  } catch (e: Throwable) { log("  $name '$q' ERROR ${e::class.simpleName}: ${e.message}") }
+              }
+
+              @Test fun main() = runBlocking {
+                  run("api") { stack.repository.explore(0, keyword = it).getOrThrow() }
+                  run("api-mature") { stack.repository.explore(0, keyword = it, includeMature = true).getOrThrow() }
+                  for (s in SortOrder.entries) log("  sort ${s.apiValue}: ${stack.repository.explore(0, s, "blue lock").map { it.map { a -> a.title } }}")
+                  log("  idle: ${stack.repository.explore(0).map { it.size to it.take(5).map { a -> a.title } }}")
+              }
+              @Test fun od() = runBlocking { run("od", od::search) }
+              @Test fun kr() = runBlocking { run("kr", kr::search) }
+              @Test fun ak() = runBlocking { run("ak", ak::search) }
+          }
+          KOTLIN
+
+      - name: Search every catalogue
+        run: gradle :core:desktopTest -PskipRust=true --tests '*SearchLiveTest' --stacktrace
+
+      - name: Print the findings
+        if: always()
+        run: grep -h "DIAG" -r core/build/test-results/desktopTest | sed 's/&amp;/\&/g'
