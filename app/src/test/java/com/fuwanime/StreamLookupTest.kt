@@ -143,6 +143,43 @@ class StreamLookupTest {
         assertEquals(nothing, repo.withFallback(nothing, "ak:rezero:episode-1", "1") { "Re:Zero kara Hajimeru Isekai Seikatsu" })
     }
 
+    private val filmTitle = "Toki wo Kakeru Shoujo [The Girl Who Leapt Through Time]"
+    private val batchRow = """{"slug":"film-batch-sub-indo","number":0,"title":"Download Batch $filmTitle"}"""
+
+    /** Animekompi as it answered on 2026-12-25: old films keep a dead player, a download-only batch row, or just the batch row. */
+    private fun animekompi(type: String, rows: String): AnimekompiSource {
+        respond = { path ->
+            when {
+                path.startsWith("/api/anime/") -> MockResponse().setBody("""{"anime":{"title":"$filmTitle","type":"$type"},"episodes":[$rows]}""")
+                path.startsWith("/api/episodes/") -> MockResponse().setBody("""{"episode":{"number":1},"sources":[]}""")
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        return AnimekompiSource(OkHttpClient(), base = { base })
+    }
+
+    @Test fun aFilmWithASecondNamePlaysFromTheMainCatalogue() = runBlocking {
+        val ak = animekompi("Movie", """{"slug":"nonton-film","number":1,"title":"Nonton Film"},$batchRow""")
+        val repo = AnimeRepository(mainCatalogue("Toki wo Kakeru Shoujo"), animekompi = ak, linkOpens = { true })
+        val episode = repo.episodePage("ak:film", 0).getOrThrow().single()
+        assertEquals("ak:film:nonton-film", episode.id)
+        assertEquals(storage, url(repo.withFallback(repo.stream(episode.id), episode.id, episode.number) { filmTitle }))
+    }
+
+    @Test fun aFilmListedOnlyAsABatchPlaysFromTheMainCatalogue() = runBlocking {
+        val repo = AnimeRepository(mainCatalogue("Toki wo Kakeru Shoujo"), animekompi = animekompi("Movie", batchRow), linkOpens = { true })
+        val episode = repo.episodePage("ak:film", 0).getOrThrow().single()
+        assertEquals("1", episode.number)
+        assertEquals(filmTitle, episode.title)
+        assertEquals(storage, url(repo.withFallback(repo.stream(episode.id), episode.id, episode.number) { filmTitle }))
+    }
+
+    @Test fun onlyTheBatchRowOfASeriesIsLeftOut() = runBlocking {
+        val prologue = """{"slug":"show-episode-0","number":0,"title":"Prologue"}"""
+        assertEquals(listOf("ak:show:show-episode-0"), animekompi("TV", "$batchRow,$prologue").episodes("ak:show").map { it.id })
+        assertTrue(animekompi("TV", batchRow).episodes("ak:show").isEmpty())
+    }
+
     @Test fun otakudesuTitlesHaveNoHtmlEntities() = runBlocking {
         respond = ::otakudesu
         assertEquals(
